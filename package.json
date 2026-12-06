@@ -1,0 +1,49 @@
+{
+  "name": "facet",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "facet": "./dist/cli/index.js"
+  },
+  "scripts": {
+    "facet": "tsx src/cli/index.ts",
+    "format": "prettier --write \"**/*.{ts,mts,cts,js,mjs,cjs,json,jsonc}\" && eslint . --fix --fix-type layout",
+    "format:check": "prettier --check \"**/*.{ts,mts,cts,js,mjs,cjs,json,jsonc}\"",
+    "lint": "eslint . --max-warnings 0",
+    "typecheck": "tsc",
+    "test": "node --import tsx --test \"src/**/*.test.ts\"",
+    "check": "pnpm run format:check && pnpm run lint && pnpm run typecheck && pnpm run test",
+    "build": "tsup",
+    "audit": "pnpm audit"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "better-sqlite3",
+      "esbuild"
+    ]
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "better-sqlite3": "^13.2.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@stylistic/eslint-plugin": "^6.0.1",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.11",
+    "eslint": "^10.16.0",
+    "eslint-plugin-import-x": "^4.19.0",
+    "eslint-plugin-sonarjs": "^4.2.3",
+    "prettier": "^3.10.2",
+    "tsup": "^9.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0"
+  }
+}
