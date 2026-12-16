@@ -8,19 +8,24 @@ import process from "node:process";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
+import manifest from "../package.json" with { type: "json" };
+
 const data = mkdtempSync(join(tmpdir(), "facet-smoke-"));
 const env = {
   PATH: process.env.PATH,
   FACET_REPOSITORY_PATH: process.cwd(),
   FACET_DATA_DIRECTORY: data,
 };
-const cli = "dist/cli/index.js";
+const installed = process.argv[2];
+const command = installed ?? process.execPath;
+const cli = installed ? [] : ["dist/cli/index.js"];
 
 async function smoke(args) {
   const client = new Client({ name: "facet-smoke", version: "1" });
-  const transport = new StdioClientTransport({ command: process.execPath, args, env });
+  const transport = new StdioClientTransport({ command, args, env });
   try {
     await client.connect(transport);
+    assert.equal(client.getServerVersion()?.version, manifest.version);
     const { tools } = await client.listTools();
     assert.equal(tools.length, 5);
     const result = await client.callTool({
@@ -40,10 +45,12 @@ async function smoke(args) {
 }
 
 try {
-  execFileSync(process.execPath, [cli, "refresh"], { env });
-  await smoke(["dist/server/stdio.js"]);
-  await smoke([cli, "serve"]);
-  process.stdout.write("Both stdio entry points passed discovery, search and validation.\n");
+  execFileSync(command, [...cli, "refresh"], { env });
+  if (!installed) {
+    await smoke(["dist/server/stdio.js"]);
+  }
+  await smoke([...cli, "serve"]);
+  process.stdout.write("MCP version, discovery, search and validation passed.\n");
 } finally {
   rmSync(data, { recursive: true, force: true });
 }

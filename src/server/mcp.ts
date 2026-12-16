@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
+import manifest from "../../package.json" with { type: "json" };
 import { loadConfig } from "../cli/config.ts";
 import { RetrievalEngine } from "../engine/index.ts";
 import { status } from "../engine/status.ts";
@@ -21,7 +22,7 @@ const area = z
 const annotations = { readOnlyHint: true, destructiveHint: false };
 
 export function createFacetServer(config: FacetConfig = loadConfig()): McpServer {
-  const server = new McpServer({ name: "facet", version: "0.0.0" });
+  const server = new McpServer({ name: "facet", version: manifest.version });
   const engine = new RetrievalEngine(config);
   server.server.onclose = () => engine.close();
   server.registerTool(

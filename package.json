@@ -1,14 +1,26 @@
 {
-  "name": "facet",
+  "name": "@istaari/facet",
   "version": "0.0.0",
-  "private": true,
+  "description": "A local MCP server for searching committed code, definitions, imports and Markdown.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/istaari/facet.git"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "files": [
+    "dist",
+    "docs/assets"
+  ],
   "type": "module",
   "packageManager": "pnpm@9.15.9",
   "engines": {
     "node": ">=22"
   },
   "bin": {
-    "facet": "./dist/cli/index.js"
+    "facet": "dist/cli/index.js"
   },
   "scripts": {
     "facet": "tsx src/cli/index.ts",
