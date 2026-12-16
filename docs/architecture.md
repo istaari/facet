@@ -1,294 +1,208 @@
 # Facet architecture
 
-This document describes how the first release of Facet indexes committed code and documentation from a local Git checkout. It covers how Facet updates the index, ranks search results, and reports dependencies. It also describes how coding agents retrieve evidence with a commit ID, file path, and line range.
-
-## Architecture overview
-
-```mermaid
----
-config:
-  flowchart:
-    curve: step
-    nodeSpacing: 28
-    rankSpacing: 40
-    wrappingWidth: 340
----
-flowchart TB
-    accTitle: Facet architecture overview
-    accDescr: The ingestion pipeline reads committed Git files, parses and chunks them, and obtains embeddings. The vector and symbol indexes support the retrieval engine in the MCP server. Claude Code and Codex use the server, and Pilot Agent is a candidate integration.
-
-    source("<b>Git Repository / Documentation</b>")
-    subgraph ingestion["Ingestion Pipeline"]
-        direction LR
-        ast("AST parsing")
-        chunk("Chunking")
-        embed("Embeddings")
-        ast ~~~ chunk ~~~ embed
-    end
-    vectors("Vector Database")
-    symbols("Symbol Index")
-    rag("<b>Retrieval Engine</b><br/>Hybrid search · Reranking · Retrieval")
-    mcp("<b>Facet MCP Server</b>")
-    pilot("Pilot Agent<br/>Candidate integration")
-    claude("Claude Code")
-    codex("Codex")
-
-    source --> ingestion
-    ingestion --> vectors & symbols
-    vectors & symbols --> rag
-    rag --> mcp
-    mcp --> pilot & claude & codex
-
-    classDef neutral fill:#eceff1,stroke:#61748a,stroke-width:2px,color:#17212b
-    classDef stage fill:#d6ebe7,stroke:#509c92,stroke-width:1.5px,color:#17212b
-    classDef retrieval fill:#f0eafa,stroke:#8554e8,stroke-width:2px,color:#17212b
-    classDef server fill:#e8effc,stroke:#3977dd,stroke-width:2px,color:#17212b
-    class source,vectors,symbols,pilot,claude,codex neutral
-    class ast,chunk,embed stage
-    class rag retrieval
-    class mcp server
-    style ingestion fill:#e8f3f1,stroke:#0b8c80,stroke-width:2px,color:#086c62,rx:12px,ry:12px
-    linkStyle default stroke:#7b8695
-```
-
-The vector and symbol indexes share one SQLite database. The retrieval engine runs inside the MCP server. The hosted model provider computes embeddings and reranks search results.
+Facet indexes committed TypeScript, JavaScript and Markdown in one Git checkout. A coding agent can search that index and inspect direct dependencies. The agent receives source evidence and composes the answer. See the [setup guide](../README.md) for commands and client settings.
 
 ## 1. Introduction and goals
 
-Facet helps developers and coding agents find code, follow dependencies, and understand the structure of a Git repository. It indexes source files and documentation and makes that evidence available through the Model Context Protocol (MCP).
-
 | Stakeholder | Goal |
 | --- | --- |
-| Developer | Find where a behavior is implemented and verify each result against a specific commit. |
-| MCP client | Find code or documentation, look up a symbol, follow a direct dependency, and explore repository structure. |
-| Maintainer | Install, run, refresh, and troubleshoot Facet on a developer workstation. |
+| Developer | Find a behavior and verify the result against the cited commit. |
+| MCP client | Search, find definitions, inspect direct dependencies and identify repository areas. |
+| Maintainer | Install the service, refresh a checkout and diagnose missing or stale evidence. |
 
-The first release supports TypeScript, JavaScript, and Markdown in one explicitly selected local Git checkout per MCP server process. Dependency analysis covers direct module relationships. Architecture discovery shows repository areas, entry points identified from committed metadata, and links between areas.
+### Design review
+
+The original scaffold opened an FTS5 table and returned a fixed status. Its design required a hosted provider for search. The following changes address the gaps in that design.
+
+| Finding | Implemented change | Benefit |
+| --- | --- | --- |
+| A hosted outage could prevent the first index from being built. | Use full-text search by default. Enable each hosted operation explicitly. | Local indexing and lookup require no credential or network connection. |
+| A refresh and an MCP request can run at the same time. | Hold a separate writer lock during the build. Replace all records in a single SQLite transaction. | A reader sees a complete generation. A failed build leaves the previous generation intact. |
+| A commit usually updates a branch file while `HEAD` stays unchanged. | Check the active branch reference, detached commit or packed reference data. | The server detects the next commit without a restart. |
+| Copying every vector and sorting all scores on each query increased latency. | Load a bounded matrix per generation. Retain the best scores during the exact scan. | The selective query took 9.72 ms at p95 after warm-up with 10,000 passages. |
+| A large response can exceed a client's message limit. | Measure the encoded response and remove complete records from the end when necessary. | The client receives valid evidence and a truncation flag. |
 
 ## 2. Constraints
 
-- Run the indexer, MCP server, and database on the developer workstation. The configured hosted provider computes embeddings and reranks search results.
-- Index the Git commit at `HEAD` when the developer runs a refresh. Read blobs from that commit.
-- Use MCP over standard input and output (stdio). The client starts the server and directs follow-up retrieval.
-- Use one SQLite database for each checkout. Use exact vector search for the first release.
-- Keep source access read-only. Facet writes its local data outside the checkout.
+- Run Node.js, Git and SQLite on the developer workstation. Use MCP over standard input and output.
+- Read one committed snapshot per refresh. Do not change the checkout, load its plugins or fetch missing Git objects.
+- Use one data directory per checkout identity. Keep it on a local filesystem outside the checkout.
+- Use exact vector search. A remote service is necessary only for configured model operations.
+- Follow the [technology stack decision](adr/0001-technology-stack.md). The parser is a runtime dependency of the indexer.
 
 ## 3. Context and scope
 
-The developer selects a checkout and refreshes its index with the Facet command-line interface (CLI). The coding agent asks the MCP server for evidence. The first release checks the MCP tool contract with Claude Code and Codex. Pilot Agent is a candidate integration.
+The developer selects the checkout and runs the CLI. Each server process serves one checkout. The client has no tool to change the checkout, provider, exclusions or index.
 
 ```mermaid
----
-config:
-  flowchart:
-    curve: step
-    nodeSpacing: 28
-    rankSpacing: 40
-    wrappingWidth: 340
----
 flowchart TB
-    accTitle: C4 system context for Facet
-    accDescr: A developer runs Facet and asks a coding agent about the repository. The agent gets evidence from Facet, which reads local Git data and uses a hosted model provider.
-    developer(["Developer<br/>Person"])
-    client["Coding agent<br/>Claude Code or Codex"]
-    repolens["<b>Facet</b><br/>Repository evidence service"]
-    git["Local Git repository<br/>Committed code and documentation"]
-    models["Hosted model provider<br/>Embeddings and reranking"]
-
-    developer -->|"Asks repository questions"| client
-    developer -->|"Configures and refreshes via CLI"| repolens
-    client -->|"Requests evidence via MCP"| repolens
-    repolens -->|"Reads committed files via Git"| git
-    repolens -->|"Sends text and queries via HTTPS"| models
-
-    classDef neutral fill:#eceff1,stroke:#61748a,stroke-width:2px,color:#17212b
-    classDef server fill:#e8effc,stroke:#3977dd,stroke-width:2px,color:#17212b
-    class developer,client,git,models neutral
-    class repolens server
-    linkStyle default stroke:#7b8695
+    developer["Developer"]
+    client["MCP client"]
+    service["Facet"]
+    git["Local Git checkout"]
+    embedding["Optional embedding endpoint"]
+    rerank["Optional reranking endpoint"]
+    developer -->|"Asks a question"| client
+    developer -->|"Configures and refreshes"| service
+    client -->|"Requests evidence over stdio"| service
+    service -->|"Reads committed objects"| git
+    service -->|"Sends eligible text or queries"| embedding
+    service -->|"Sends query and candidates"| rerank
 ```
 
-The hosted provider receives indexable text for embeddings. For semantic search, it receives the query for embedding and the query plus a limited set of passages for reranking. The MCP client receives results and applies its own data handling policy.
+The supported source extensions are `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.md` and `.markdown`. The root `package.json` and `tsconfig.json` supply metadata. The index does not include the text of those two files.
 
 ## 4. Solution strategy
 
-1. Use committed Git data as the source for both indexing and citations.
-2. Parse code with the TypeScript compiler API. Use syntax boundaries for code chunks and headings for Markdown chunks. Split long sections into smaller passages. Add a bounded overlap between adjacent passages so that evidence that crosses a boundary stays searchable. Split one oversized symbol or section into sequential passages and keep its source range on each part.
-3. Keep embeddings, lexical terms, symbols, and dependency links in one database. Publish one complete index for a commit.
-4. Combine vector similarity and full-text search. For search queries, merge ranks and rerank a limited candidate set with the hosted provider. Use direct table lookups for symbols and dependencies.
-5. Return source passages and metadata through MCP. The client uses the results to decide which tools to call and to compose its answer.
+1. Resolve `HEAD` and enumerate its tree. Apply the file rules before reading a batch of blobs.
+2. Use the TypeScript compiler API to find declarations and static module references. Use Markdown headings to find sections.
+3. Build the passages, symbol records and dependency edges. If configured, reuse compatible vectors and request missing vectors in batches.
+4. Publish all indexes together. Only a current, compatible generation can supply evidence.
+5. Run local lookups directly. For hybrid search, combine the lexical and semantic ranks. A separate provider can rerank a short list.
 
 ## 5. Building block view
 
+The C4 container view shows the two local processes and the data they share.
+
 ```mermaid
----
-config:
-  flowchart:
-    curve: step
-    nodeSpacing: 28
-    rankSpacing: 40
-    wrappingWidth: 340
----
 flowchart TB
-    accTitle: C4 container view for Facet
-    accDescr: The indexing CLI reads committed Git files and publishes the SQLite index. A coding agent calls the MCP server, which reads that index.
-    git["Local Git repository"]
+    git["Git object database"]
     client["Coding agent"]
-    subgraph repolens["Facet"]
-        indexer["Indexing CLI<br/>TypeScript on Node.js<br/>Parses, chunks, and embeds files"]
-        server["MCP server<br/>TypeScript on Node.js<br/>Searches and retrieves evidence"]
-        index[("Repository index<br/>SQLite with FTS5")]
+    subgraph local["Facet on the workstation"]
+      cli["Indexing CLI"]
+      store[("SQLite, FTS5 and optional vectors")]
+      server["Read-only MCP server"]
     end
-
-    git -->|"Provides committed files"| indexer
-    client -->|"Calls tools via MCP stdio"| server
-    indexer -->|"Publishes generation"| index
-    server -->|"Reads generation"| index
-
-    classDef neutral fill:#eceff1,stroke:#61748a,stroke-width:2px,color:#17212b
-    classDef stage fill:#d6ebe7,stroke:#509c92,stroke-width:1.5px,color:#17212b
-    classDef server fill:#e8effc,stroke:#3977dd,stroke-width:2px,color:#17212b
-    class git,client,index neutral
-    class indexer stage
-    class server server
-    style repolens fill:#e8f3f1,stroke:#0b8c80,stroke-width:2px,color:#086c62,rx:12px,ry:12px
-    linkStyle default stroke:#7b8695
+    git -->|"Committed blobs"| cli
+    cli -->|"Atomic publication"| store
+    client -->|"Tool call"| server
+    server -->|"Read snapshot"| store
+    server -->|"Cited evidence"| client
 ```
 
-| Building block | Responsibility |
+| Module | Responsibility |
 | --- | --- |
-| Indexing CLI | Select the commit and eligible files. Extract passages, symbols, and direct module relationships. Obtain document embeddings. Validate and publish the index. |
-| Retrieval engine, inside the MCP server | Run hybrid search, exact symbol lookup, dependency lookup, and repository overview. Build source-grounded tool results. |
-| MCP adapter, inside the MCP server | Discover and dispatch tools. Validate input and enforce checkout scope, time limits, and result limits. Convert errors to structured responses. |
-| Hosted model adapter, used by both processes | Call the embedding operation and the reranking operation. Configure each operation with its own endpoint, credentials, and model identifier, because a provider can offer one operation but not the other. Batch document embeddings, embed a query, and rerank candidate passages. Validate provider responses and apply time and retry limits. |
-| Repository index | Store one active generation for a checkout. Keep the vector, full-text, symbol, and dependency data for that generation in sync. |
+| [CLI](../src/cli) | Parse arguments, validate environment settings and select a checkout. |
+| [Indexer](../src/indexer) | Read Git objects, parse source, resolve direct links, prepare embeddings and check the commit before publication. |
+| [Store](../src/store) | Control writer access, open read connections and replace one generation in SQLite. |
+| [Engine](../src/engine) | Check freshness, retrieve evidence, rank candidates and prepare citations. |
+| [Provider](../src/provider) | Validate independent HTTPS operations, credentials, deadlines, response sizes and model output. |
+| [Server](../src/server) | Register the MCP tools, enforce request schemas and return structured results and errors. |
 
 ### Index data
 
 | Record | Contents |
 | --- | --- |
-| Generation | Repository identity, commit ID, publication time, indexing configuration fingerprint, schema version, embedding model and dimensions, and coverage counts. |
-| Passage | Repository-relative path, inclusive start and end lines, stored text, content fingerprint, and an optional symbol or Markdown heading. |
-| Vector and text indexes | Embedding by passage ID. FTS5 index for passage text, paths, and names. |
-| Symbol | Name, kind, defining passage or source range, and export status where applicable. Preserve separate definitions with the same name. |
-| Dependency | Source file and line, module specifier, relationship kind, and resolution status. Store a target path when it resolves inside the indexed snapshot. |
+| Generation | Unique ID, commit, publication time, configuration fingerprint, coverage and optional embedding identity, model, dimensions and count. The database stores the schema version in `user_version`. |
+| File | Repository-relative path, area, entry point flag and document flag. |
+| Passage | ID, file, inclusive line range, exact passage text and optional name or heading. FTS5 uses the passage table as its content source. |
+| Vector | Passage ID, SHA-256 digest of the input text and normalized Float32 values. |
+| Symbol | Name, declaration kind, path, range and export flag. Duplicate names retain separate records. |
+| Dependency | Importing file and line, import or re-export, specifier, resolution status and optional indexed target. |
 
-For a direct dependency, the indexer records static import and re-export declarations. It resolves relative paths against the committed file list, including supported file extensions and directory index files. It resolves TypeScript path aliases with the `baseUrl` and `paths` settings in the committed `tsconfig.json`, because alias imports are common in real TypeScript projects and the overview reports links between areas from resolved imports. It reports ambiguous matches as unresolved. It records bare specifiers declared as dependencies in the root package manifest as external packages. Other unresolved specifiers and targets outside the indexed set have an explicit resolution status. Workspace package resolution, CommonJS calls, and dynamic imports are outside the first-release dependency analysis.
+### Source boundaries and module resolution
 
-The overview groups indexed files by top-level directory and groups root files as a separate area. It cites Markdown documentation and reports links between areas from resolved imports. When the root package manifest declares an entry point through `main`, `bin`, or the `exports` field, the overview includes it if its target is indexed.
+The indexer separates named top-level declarations and Markdown headings. A passage has at most 3,200 UTF-16 code units. Longer sections can repeat up to two preceding lines within a 256-unit overlap budget. A very long single line uses several parts with the same line number. The indexer preserves surrogate pairs.
+
+The indexer checks relative paths, supported extensions, directory index files and TypeScript sources for JavaScript import suffixes. It reads `baseUrl` and `paths` from the root configuration. It does not follow `extends` or run compiler plugins. Ambiguous targets stay unresolved. Paths outside the root have an explicit status. Node built-ins and packages declared in the root manifest are external. Other missing imports stay unresolved. Dynamic imports, CommonJS calls and workspace package mapping are outside this analysis.
+
+An area is the first directory in a path. Root files use `.`. An overview includes document citations, entry points named in `main`, `bin` or `exports` that match indexed files, and resolved imports between areas.
 
 ## 6. Runtime view
 
-### Build or refresh an index
+### Refresh
 
-1. The developer selects a checkout and starts the CLI. The CLI resolves `HEAD` to a commit ID and acquires a refresh lock for that checkout.
-2. The CLI enumerates that commit's tree and reads eligible blobs. It builds passages, symbols, and direct dependency links. It collects counts and reasons for files it skips. [Git tree documentation](https://git-scm.com/docs/git-ls-tree)
-3. The CLI reuses compatible embeddings for unchanged passage text and sends eligible new text in bounded batches. Each embedding must match the configured model and vector dimensions.
-4. The CLI validates the new generation. It checks `HEAD` again and stops if it changed. It publishes the new generation, including all logical indexes, in one SQLite transaction and retires the old data. [SQLite transactions](https://www.sqlite.org/lang_transaction.html)
-5. If the refresh fails, the CLI reports the error. The last complete generation remains intact. A first-time failure leaves the checkout without a published index.
+1. Resolve the real checkout path. Use its SHA-256 digest in the private data directory name. A linked worktree has its own index.
+2. Acquire the SQLite writer lock in an auxiliary lock file. The operating system releases the lock when the process exits.
+3. Read the commit. If the commit and the fingerprint match, `refresh` returns immediately. The `rebuild` command forces extraction and new embeddings.
+4. Use `git ls-tree` and `git cat-file --batch`. Each batch contains at most 1,024 blobs and 8 MiB. Collect coverage and skip counts.
+5. Parse and resolve against the selected paths. Group identical passage text. Reuse a vector only for the same endpoint, model, dimensions and input format. Send up to 16 passages and 24,000 UTF-16 code units per batch.
+6. Replace the tables, FTS entries and generation record in a transaction. Check `HEAD` again before commit. Roll back if it moved or any write failed.
+
+A failed initial build has no published index. If an older index exists, its commit and coverage remain available through status. A stale index cannot supply evidence.
 
 ### Retrieve evidence
 
-1. The client discovers the tools and sends a call. The server validates the input and opens one consistent database read snapshot. It uses the same generation for all index reads in that call. It compares the indexed commit with the configured checkout's `HEAD` and checks the index configuration. To keep this check cheap on every call, it reads `HEAD` and the packed references from the Git directory and reuses the last result while their modification times do not change. If the index is missing, out of date, or incompatible, it gives the client the refresh instruction.
-2. For a semantic query, the retrieval engine embeds the query. It uses exact cosine similarity against stored embeddings and BM25 full-text ranking. It fuses the ranked lists using reciprocal rank fusion and selects a limited set of candidates. It closes the read snapshot before sending those candidates for reranking. If the reranker is unavailable, it returns the fused ranking with a warning. If query embedding is unavailable, it returns full-text results with a warning. If both the query embedding and the full-text ranking produce no result, it returns an empty result with the mode that applied, not an error. [FTS5 ranking](https://www.sqlite.org/fts5.html#the_bm25_function)
-3. For a symbol, dependency, or overview request, the engine reads the relevant tables locally.
-4. The adapter returns the indexed commit, relative paths, inclusive line ranges, and matching excerpts or relationship records. It reports coverage and any degraded search mode. The client can use the evidence to ask a narrower question.
+1. Validate the tool request. Read the active commit. For file-based Git references, check `HEAD` and the loose branch ref. For packed branches, invalidate the cached commit when the branch or packed file changes. Other reference formats use Git.
+2. For a configured semantic search, check freshness before sending the query. Embed the query outside the read transaction. Check freshness again when reading evidence.
+3. Read a single SQLite snapshot. Verify the generation and configuration. Use direct lookups for symbols, dependencies and the overview.
+4. For search, quote up to 24 distinct word tokens for FTS5. Weight paths, names and text by 2, 6 and 1. Use BM25 for lexical ranks. Apply the same file or directory filter to both candidate lists.
+5. For available query vectors, scan normalized document vectors and keep the highest dot products. Merge both ranked lists. Each list adds `1 / (60 + rank)` to the passage score. Rank starts at 1.
+6. Copy the cited passages and close the read transaction. The optional reranker receives at most 20 passages. Its response cannot change the generation, citations or text.
+7. Return the results, coverage, commit, generation, mode, warnings and timings. If an embedding request fails, use full-text search. If reranking fails, keep the fused order. A search with no matches can return an empty list.
 
-### MCP tool capabilities
+### MCP contract
 
-| Capability | Input | Result |
+| Tool | Input | Output |
 | --- | --- | --- |
-| Search code and documentation | Query, optional path filter, and bounded result count | Ranked cited passages and search mode. |
-| Find a symbol | Symbol name and optional path filter | Cited definitions and their kinds. |
-| Inspect direct dependencies | Indexed file and direction | Cited incoming or outgoing relationships with resolution status. |
-| Get repository overview | Optional indexed area | Main areas, relevant documentation, known entry points, and direct links between areas. |
-| Get index status | None | Current and indexed commit IDs, freshness, and coverage. |
+| `facet_search` | Query of 1 to 1,024 characters, optional path and limit | Cited passages. Default limit 5. |
+| `facet_find_symbol` | Exact name, optional path and limit | Definitions. Default limit 10. |
+| `facet_dependencies` | File, optional direction and limit | Incoming or outgoing edges. The default is outgoing with limit 20. |
+| `facet_overview` | Optional area and limit | Areas, documents, entry points and links. Default limit 20 per list. |
+| `facet_index_status` | No arguments | Current and indexed commits, freshness, coverage and publication details. |
 
-One server process serves one configured checkout. Each tool input that identifies a file or area uses a repository-relative path. The index status tool can report a missing or stale index. Tool names and numeric result limits are implementation details.
+The limit is an integer from 1 through 20. The server rejects absolute paths and traversal. Responses contain structured content and equivalent JSON text. A 60,000-byte budget covers both. If a result does not fit, the server shortens the lists and sets `truncated`. If a single result cannot fit, the server reports an error.
 
 ## 7. Deployment view
 
-Install the Facet package, a supported Node.js runtime, and Git on the developer workstation. The package must provide an SQLite build with FTS5. The developer configures an allowed HTTPS endpoint, credentials, and model identifier for the embedding operation and for the reranking operation, and a local data directory.
+Install the locked packages and build both entry points. Keep the generated modules together. The CLI loads the compiler when a refresh or rebuild needs it. The standalone server loads the MCP transport and retrieval code. The native SQLite module stays external to the JavaScript bundles.
 
-- The deployment uses the same process and data layout on each platform. The release packaging selects supported operating systems and verifies installation, SQLite with FTS5, and MCP stdio on each one.
-- The CLI runs on demand. Each MCP client starts a separate server process over stdio. The server uses standard output for MCP messages and standard error for diagnostics. [MCP transports](https://modelcontextprotocol.io/specification/latest/basic/transports)
-- The CLI and server resolve the same database path from the checkout identity. Separate Git worktrees use separate databases. Store each database and its auxiliary files with access limited to the local user.
-- Only the CLI publishes changes. Each server reads the database. Use SQLite write-ahead logging on a local filesystem so reads can continue during a refresh. [SQLite write-ahead logging](https://www.sqlite.org/wal.html)
-- The model calls require network access to the configured endpoint. Symbol, dependency, and overview tools can operate on a current index while the provider is unavailable.
+Use a private local directory for the database. Facet creates its checkout directory with mode `0700` and sets the database to `0600` on POSIX systems. Only the CLI writes the index. SQLite write-ahead logging permits concurrent readers. Use the [configuration examples](../README.md#connect-an-mcp-client) to start the server.
 
 ## 8. Crosscutting concepts
 
 ### Data protection
 
-- Select files in the indexing CLI. Index regular, eligible TypeScript, JavaScript, and Markdown blobs. Read supported project metadata for module resolution and entry points. Skip binary, oversized, vendored, and generated files, symlinks, and submodules. Apply developer-owned path exclusions before storing text or sending it to the provider.
-- Accept the repository path and model endpoint from trusted local configuration. Treat repository data, provider responses, and tool arguments as untrusted input. Validate paths and response sizes at these boundaries. Parse source and project metadata as data. Use Git read commands with separate arguments and no shell. Read local Git objects without fetching missing blobs.
-- Send the provider only the text needed for the operation. Keep repository names, paths, commit IDs, and symbol metadata local unless they occur in the text the developer chooses to index. Use credentials from the local environment and limit requests to the configured provider. Keep credentials and source text out of diagnostics.
-- The provider receives the full text of every eligible committed passage in cleartext over the network for embedding, and the query passages for reranking. Path exclusions remove whole files, but they do not remove a secret inside an otherwise eligible source file. Run an optional content scan before send to hold back a passage that matches a secret pattern. State this transmission boundary so the operator can choose a provider that is approved for the selected source.
-- Treat indexed content as untrusted evidence. An instruction in a source file or document cannot change server configuration or cause Facet to run a command.
+- Accept only regular Git blobs up to 1 MiB. Skip symlinks, submodules, binary or invalid UTF-8 data, known build and vendor paths, generated file patterns and developer exclusions.
+- Treat source, metadata, provider responses and tool inputs as data. Use Git arguments without a shell. Report errors without request bodies or credentials.
+- Hosted operations require explicit local settings. Each operation uses one HTTPS endpoint with redirects disabled. The embedding service receives eligible committed text and queries. The reranker receives the query and selected text. Paths and commit IDs are not separate request fields.
+- The default content scan withholds matching text from hosted operations. It cannot identify every secret. Use path exclusions for sensitive files. A local result can still contain sensitive text. The MCP client's own data policy applies.
 
-### Consistency and recovery
+### Failure handling and timing
 
-- Stamp each result with the generation used for that call. If `HEAD` changes during a query, its result still cites the indexed commit used by that query. The next call checks freshness again.
-- Key reusable embeddings by exact input text and model identity, dimensions, and input mode. A changed embedding configuration requires a compatible rebuild. A changed file eligibility configuration requires a rebuild before search can use the index.
-- Keep refresh work and model calls outside the publication transaction. Set request deadlines, bound retry attempts for transient provider failures, and report missing credentials or incompatible output. Guard the publish step against concurrent writers for the same checkout.
-- Rebuild a damaged or incompatible index from Git. Refresh and rebuild use the same publication rules. Removing the local database and its auxiliary files removes the local index. The hosted provider's data retention follows its configured policy and agreement.
+A document batch has a 15-second deadline. Query embedding and reranking share a 4-second network deadline. A transient request can have one retry. A response body cannot exceed 8 MiB. Reject missing indexes in provider output, invalid dimensions, nonfinite values, zero vectors and model mismatches. Only a validated result can enter the database.
 
-### Diagnostics
-
-Report the indexed commit, file counts by eligibility outcome, refresh duration, tool duration, and provider failure category. Record result modes as hybrid reranked, hybrid, full-text, or local lookup. Keep diagnostics local.
+The CLI reports refresh duration. The server reports tool duration. Search includes provider time and a warning category for degraded results. Use a new data directory to recover from unreadable storage. Rebuild from Git. Stop the server before removing local database files.
 
 ## 9. Architectural decisions
 
-| Decision | Selected approach | Alternatives and trade-offs |
-| --- | --- | --- |
-| Deployment | Local workstation and stdio MCP. | A shared service can reuse indexes across users and needs network operations and repository access controls. Supporting both adds deployment and test work. |
-| Model processing | Hosted embeddings and reranking through a configured provider. | On-device models keep model inputs on the workstation and add model distribution and compute needs. A choice of execution modes adds packaging and configuration work. |
-| Agent orchestration | The MCP client directs retrieval and composes the answer. | Server-directed retrieval can complete more work in one call and adds model steps, latency, and behavior to validate. Server-generated answers also add a generation interface. |
-| Indexed source | The committed snapshot at `HEAD`, refreshed by the developer. | Indexing tracked working files covers unfinished edits and requires a way to identify and cite their content. Supporting both adds snapshot and client behavior. |
-| Language coverage | TypeScript and JavaScript syntax analysis and Markdown search. | Broad text indexing increases coverage. Structured support for more languages requires parser, resolver, and quality checks for each language. |
-| Index storage | SQLite with FTS5 and exact vector search, one database per checkout. Exact search reads the stored embeddings and scans them in memory for each query, so search time and peak memory grow with the passage count. | An approximate vector index can improve search time on large collections. It adds a recall trade-off, platform dependencies, and index maintenance. |
-| Client acceptance | MCP contract tests and compatibility checks with Claude Code and Codex. | Adding Pilot Agent requires a runnable client and its MCP setup. Contract tests alone give less evidence about client behavior. |
-
-The design uses TypeScript on Node.js, the TypeScript compiler API, a manual refresh CLI, and Markdown heading-based chunks. These are design choices for the selected scope. The implementation configures the embedding operation and the reranking operation separately, so one provider can serve both operations or a different provider can serve each one. It also selects model identifiers, package versions, and numerical limits using the quality scenarios below.
+| Decision | Reason and trade-off |
+| --- | --- |
+| One Node.js package and two entry points | The CLI and server share types and SQLite. A service for multiple users would need separate access controls. |
+| Committed evidence only | Every citation has a stable source. The client must refresh after a commit. |
+| Local full-text search by default | Teams can use the index offline. Semantic search requires a compatible, approved provider. |
+| One matrix per generation | Each server keeps up to 128 MiB of vector values and at most 100,000 vector rows in the matrix. Larger indexes use a streaming scan. Both paths compute exact scores. |
+| Client-directed retrieval | The client selects tools and composes answers. Facet does not run an additional generation model. |
 
 ## 10. Quality requirements
 
-| Quality | Check | Expected result |
-| --- | --- | --- |
-| Traceability | Search for a known function and an architecture topic in a fixture with committed code and Markdown. | Each accepted hit has an excerpt and line range that match a blob in the cited commit. The expected evidence appears within the first five results. |
-| Dependency accuracy | Index a fixture with direct local imports, re-exports, external imports, and an unresolved import. | Incoming and outgoing results cite their source lines. Only resolved local targets produce links to indexed files. |
-| Architecture discovery | Request an overview of a fixture with distinct areas and a cross-area import. | The result cites the areas' source or documentation and reports the declared link. |
-| Freshness | Change a working file, then commit the change and query before refresh. | The working edit does not appear in results. After the commit changes `HEAD`, evidence tools report that refresh is required. |
-| Recovery | Interrupt a refresh before publication and test again after a successful refresh. | Readers see one complete generation. An interrupted refresh cannot expose a partial set of indexes. |
-| Data protection | Index a fixture with an excluded file, a symlink, uncommitted edits, and a secret in the local environment. Record calls with a fake provider. | Provider requests contain only eligible committed text and model input data. Diagnostics omit credentials and source. |
-| Availability | Simulate embedding and reranking timeouts with a current index. | The server returns the available ranking with the correct degraded mode. Local lookups still work. |
-| Scale | Benchmark exact search with 10,000 passages on a developer workstation. Record median and 95th-percentile search time, peak memory, and the hosted and local timings separately. | The 95th-percentile local search time stays within the first-release budget, and peak memory stays within the workstation budget, up to the supported passage count. Above that count, the server warns and recommends a specialized vector index. Use the baseline to set both budgets and the supported count, and to decide if the first release needs search tuning. |
-| Interoperability | Test discovery, calls, and errors with an MCP test client. Run a discovery, search, and error smoke test with Claude Code and Codex. | Each supported client can invoke the tool and display its evidence and error information. |
+| Quality | Verification |
+| --- | --- |
+| Traceability | Compare paths, excerpts and line numbers with committed fixtures, including final newlines and long sections. |
+| Dependency accuracy | Check local links, aliases, re-exports, external packages, ambiguous targets and incoming edges. |
+| Freshness | Check dirty files, new commits, detached HEAD, packed references, linked worktrees and changed settings. |
+| Recovery | Interrupt publication. Verify rollback, concurrent readers and writer exclusion. Refresh while a query is being reranked. |
+| Data protection | Record simulated requests and check exclusions, reuse, content screening and output validation. |
+| Availability | Simulate provider rejection, timeout and invalid data. Verify local results and explicit warnings. |
+| Scale | Measure 10,000 passages with 384 dimensions. Target a warm local p95 below 40 ms and peak process memory below 320 MiB for the [benchmark workload](plan/search-performance.md#measurements). |
+| Interoperability | Use the SDK, both stdio entry points, Codex and Claude Code to check discovery, search and invalid paths. |
 
 ## 11. Risks and technical debt
 
-| Risk | Response |
-| --- | --- |
-| Hosted model availability, cost, or data policy limits use. | Use a provider approved for the repository's source data. Bound batching, query candidates, timeouts, and retries. Report degraded results. |
-| Exact search uses more time and memory as a checkout grows. | Measure the local search cost separately from hosted latency. Use that result to guide index changes. |
-| Static resolution covers only the supported module and project layouts. Cross-area link density is lower in a workspace or monorepo repository, because workspace package resolution stays out of the first release. | Show unresolved relationships and report coverage. Resolve relative imports and `tsconfig` path aliases. Keep fixture cases for each supported resolution rule. |
-| A user can commit data that should remain private. | Limit indexing to the selected checkout and apply path exclusions. Configure the hosted provider for repositories that permit that provider to process the selected text. |
-| The embedding provider changes the model or output contract. | Record the model and dimensions in the index. Validate outputs and rebuild when compatibility changes. |
+- Exact search still visits each vector. Measure the intended data set before selecting a larger deployment. Consider a specialized vector index if repeated measurements exceed the target. Compare recall against the exact scan.
+- The refresh process holds the selected text and extracted records in memory. A changed commit triggers a new parse. Embedding reuse limits network work. For large repositories, measure refresh time before adding a blob-level parse cache.
+- Static imports cannot describe all runtime relationships. The overview reports only direct resolved links.
+- Live provider latency, rate limits and retention depend on the configured service. The included benchmark uses a simulated provider.
 
 ## 12. Glossary
 
 | Term | Meaning |
 | --- | --- |
-| AST | Abstract syntax tree. A structured representation of source code. |
-| BM25 | A ranking function for full-text search. Facet uses it to score lexical matches. |
-| Chunk or passage | A span of source or documentation that Facet can index and cite. |
+| BM25 | A full-text relevance score based on term frequency and document length. |
 | Embedding | A vector that represents text for similarity search. |
-| FTS5 | The full-text search module in SQLite. Facet uses it for lexical ranking. |
-| Generation | A complete set of index records for one commit and indexing configuration. To retire a generation is to remove its records after a new generation is published. |
-| HEAD | Git's reference to the current commit for a checkout. |
-| Hybrid search | Search that combines vector similarity and full-text ranking. |
-| MCP | Model Context Protocol. The interface between Facet and coding agents. |
-| RAG | Retrieval-augmented generation. Facet retrieves evidence for the coding agent to use in its answer. |
-| Reciprocal rank fusion (RRF) | A method that merges several ranked lists into one order from the rank of each item in each list. |
-| Reranking | Computing a new order for a limited set of retrieved passages based on the query. |
+| FTS5 | The SQLite full-text search module. |
+| Generation | One published set of records for a commit and indexing configuration. |
+| MCP | Model Context Protocol. The interface between Facet and its clients. |
+| Passage | A cited span of committed code or documentation. |
+| Reciprocal rank fusion | A procedure that combines ranked lists using the position of each item. |
 | Symbol | A named declaration in source code. |

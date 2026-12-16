@@ -30,3 +30,5 @@ jobs:
         run: pnpm run build
       - name: Smoke-test the build
         run: node dist/cli/index.js --help
+      - name: Test both built MCP entry points
+        run: pnpm run smoke
