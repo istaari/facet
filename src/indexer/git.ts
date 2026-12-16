@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 
+import { FacetError } from "../errors.ts";
 import { inPath, isRepositoryPath, sourcePath } from "../paths.ts";
 
 const MAX_FILE = 1024 * 1024;
@@ -38,7 +39,7 @@ export function gitExecutable(): string {
       return join(dir, executable);
     }
   }
-  throw new Error("Install Git and add its directory to PATH.");
+  throw new FacetError("Install Git and add its directory to PATH.");
 }
 
 export function git(root: string, args: string[], input?: string): Buffer {
@@ -61,7 +62,7 @@ export function git(root: string, args: string[], input?: string): Buffer {
   try {
     return execFileSync(gitExecutable(), args, options);
   } catch {
-    throw new Error(
+    throw new FacetError(
       "Cannot read the local Git snapshot. Check the checkout, commit and local objects.",
     );
   }
@@ -73,7 +74,7 @@ export function checkoutRoot(path: string): string {
     git(root, ["rev-parse", "--show-prefix"]).toString().trim() !== "" ||
     git(root, ["rev-parse", "--is-inside-work-tree"]).toString().trim() !== "true"
   ) {
-    throw new Error("Select the root of a Git working tree.");
+    throw new FacetError("Select the root of a Git working tree.");
   }
   return root;
 }
@@ -81,7 +82,7 @@ export function checkoutRoot(path: string): string {
 export function headCommit(root: string): string {
   const oid = git(root, ["rev-parse", "--verify", "HEAD^{commit}"]).toString().trim();
   if (!objectId.test(oid)) {
-    throw new Error("Invalid commit ID.");
+    throw new FacetError("Invalid commit ID.");
   }
   return oid;
 }
@@ -100,7 +101,7 @@ function selectBlob(
     return;
   }
   if (!oid || !objectId.test(oid) || !Number.isSafeInteger(size) || size < 0) {
-    throw new Error("Invalid Git tree entry.");
+    throw new FacetError("Invalid Git tree entry.");
   }
   if (!isRepositoryPath(path)) {
     skipped.invalidPath++;
@@ -144,7 +145,7 @@ function readBlobs(
       body.toString("ascii", cursor, headerEnd) !== `${oid} blob ${size}` ||
       body[end] !== 10
     ) {
-      throw new Error("Incomplete Git object batch.");
+      throw new FacetError("Incomplete Git object batch.");
     }
     const content = body.subarray(headerEnd + 1, end);
     cursor = end + 1;
@@ -170,7 +171,7 @@ export function readSnapshot(
   exclusions: readonly string[],
 ): { files: Map<string, string>; skipped: Skipped } {
   if (!objectId.test(commit)) {
-    throw new Error("Invalid commit ID.");
+    throw new FacetError("Invalid commit ID.");
   }
   const skipped: Skipped = {
     nonRegular: 0,

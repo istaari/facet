@@ -1,37 +1,73 @@
+import { createHash } from "node:crypto";
+import { existsSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+
 import { z } from "zod";
 
-/** Raised when the environment does not provide a valid Facet configuration. */
-export class ConfigError extends Error {
+import { FacetError } from "../errors.ts";
+import { checkoutRoot } from "../indexer/git.ts";
+import { isRepositoryPath } from "../paths.ts";
+
+export class ConfigError extends FacetError {
   constructor(message: string) {
-    super(message);
-    this.name = "ConfigError";
+    super(message, "CONFIG_ERROR");
   }
 }
 
-const configSchema = z.object({
-  repositoryPath: z.string().min(1, "Set FACET_REPOSITORY_PATH to the checkout path."),
-  dataDirectory: z.string().min(1, "Set FACET_DATA_DIRECTORY to a writable local directory."),
-});
+const localPath = z
+  .string()
+  .trim()
+  .min(1)
+  .max(4096)
+  .refine((value) => !value.includes("\0"));
 
-/** Validated Facet configuration. */
-export type FacetConfig = z.infer<typeof configSchema>;
+export interface FacetConfig {
+  repositoryPath: string;
+  dataDirectory: string;
+  databasePath: string;
+  exclusions: string[];
+  fingerprint: string;
+}
 
-/**
- * Read and validate configuration from the environment.
- *
- * The environment is a trust boundary, so the values are validated here and
- * never again in the trusted internal layers.
- */
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): FacetConfig {
-  const result = configSchema.safeParse({
-    repositoryPath: env["FACET_REPOSITORY_PATH"],
-    dataDirectory: env["FACET_DATA_DIRECTORY"],
-  });
-
-  if (!result.success) {
-    const reasons = result.error.issues.map((issue) => issue.message).join(" ");
-    throw new ConfigError(`Invalid Facet configuration. ${reasons}`);
+function canonicalPath(path: string): string {
+  let current = resolve(path);
+  const missing: string[] = [];
+  while (!existsSync(current)) {
+    const parent = dirname(current);
+    if (parent === current) {
+      throw new ConfigError("Invalid data directory.");
+    }
+    missing.unshift(basename(current));
+    current = parent;
   }
+  return join(realpathSync(current), ...missing);
+}
 
-  return result.data;
+function digest(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): FacetConfig {
+  const repo = localPath.safeParse(env.FACET_REPOSITORY_PATH);
+  const data = localPath.safeParse(env.FACET_DATA_DIRECTORY);
+  if (!repo.success || !data.success) {
+    throw new ConfigError("Set FACET_REPOSITORY_PATH and FACET_DATA_DIRECTORY.");
+  }
+  const repositoryPath = checkoutRoot(repo.data);
+  const dataDirectory = canonicalPath(data.data);
+  const diff = relative(repositoryPath, dataDirectory);
+  if (!isAbsolute(diff) && diff !== ".." && !diff.startsWith(".." + sep)) {
+    throw new ConfigError("Choose a data directory outside the checkout.");
+  }
+  const exclusions = env.FACET_EXCLUDE
+    ? [...new Set(env.FACET_EXCLUDE.split(",").map((s) => s.trim()))].sort((a, b) =>
+        a.localeCompare(b, "en"),
+      )
+    : [];
+  if (!exclusions.every(isRepositoryPath)) {
+    throw new ConfigError("Use repository-relative paths in FACET_EXCLUDE.");
+  }
+  const databasePath = join(dataDirectory, "facet-" + digest(repositoryPath), "index.sqlite");
+  const fingerprint = digest(JSON.stringify({ version: 1, repositoryPath, exclusions }));
+  return { repositoryPath, dataDirectory, databasePath, exclusions, fingerprint };
 }
