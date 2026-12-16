@@ -1,14 +1,24 @@
 # Facet
 
-Facet gives coding agents a searchable index of one Git checkout. Search code and Markdown, find a definition, or follow an import. Each result identifies the commit that supplied the evidence.
+[![Node.js 22 or later](docs/assets/node.svg)](package.json)
+[![MCP over stdio](docs/assets/mcp.svg)](#connect-an-mcp-client)
+[![Apache License 2.0](docs/assets/license.svg)](LICENSE)
 
-Facet reads committed TypeScript and JavaScript, including JSX and TSX. Full-text search, symbol lookup, dependencies and the repository overview work locally. Hosted search is optional.
+**Facet lets your coding agent search a Git checkout, find definitions and trace imports.** It runs locally as a Model Context Protocol (MCP) server for TypeScript, JavaScript, JSX, TSX and Markdown.
 
-## Run locally
+A text search for `openIndexStore` turns up tests and documentation alongside the definition. Ask Facet for the definition and you get the file, line range and Git commit. Follow the imports to see which files depend on that module.
 
-Install Git, Node.js 24 and pnpm 9.15.9. Run these commands in the Facet checkout. Set `FACET_REPOSITORY_PATH` to the root of the project you want to index. Keep the data directory outside that project.
+![Facet reads the files at HEAD into a local SQLite index. A coding agent sends MCP requests and receives cited results.](docs/assets/how-it-works.svg)
+
+[Quick start](#quick-start) · [Walkthrough](#walkthrough) · [Tools](#tools) · [Contributing](#contributing)
+
+## Quick start
+
+Use Git, Node.js 24 and pnpm 9.15.9. This example indexes Facet itself. Local search needs no API key.
 
 ```sh
+git clone https://github.com/istaari/facet.git
+cd facet
 pnpm install --frozen-lockfile
 pnpm build
 
@@ -19,16 +29,21 @@ node dist/cli/index.js refresh
 node dist/cli/index.js status
 ```
 
-The first refresh creates an index for `HEAD`. Run `refresh` again after a commit or branch change. It skips a current index. Use `rebuild` to parse all files and request fresh embeddings. Uncommitted edits do not appear in results.
+Look for `"state":"current"`. The screenshot uses `jq` to show just the counts and state. Your counts depend on the commit.
+
+![Terminal showing refresh indexing 47 files, 327 passages, 252 symbols and 191 dependencies, followed by a current status.](docs/assets/status.png)
+
+- **To search another project**, point `FACET_REPOSITORY_PATH` at its local Git root, for example `"$HOME/projects/my-app"`. Clone a GitHub URL first. Run `refresh` again.
+- **Keep the index private.** `FACET_DATA_DIRECTORY` stores source text. Choose a directory outside the checkout. [Exclude sensitive paths](docs/configuration.md#control-what-leaves-the-checkout) before the first refresh.
+
+After the first release, you can also [install the `facet` command from GitHub Packages](docs/publishing.md#install-a-release).
 
 ## Connect an MCP client
 
-Start the server with `node /absolute/path/to/facet/dist/server/stdio.js` or `node /absolute/path/to/facet/dist/cli/index.js serve`. Keep the complete `dist` directory and installed dependencies together. The client starts the process. Standard output carries MCP messages only.
-
-Use the same absolute paths and indexing settings for the CLI and the server. Start one server for each checkout.
+Your client starts Facet over standard input and output. Replace the example paths with absolute paths. Use the same checkout and data directory as the CLI. The server script stays in the Facet installation, even when you index another project.
 
 <details>
-<summary>Codex TOML example</summary>
+<summary>Codex · config.toml</summary>
 
 ```toml
 [mcp_servers.facet]
@@ -36,14 +51,14 @@ command = "node"
 args = ["/absolute/path/to/facet/dist/server/stdio.js"]
 
 [mcp_servers.facet.env]
-FACET_REPOSITORY_PATH = "/absolute/path/to/project"
+FACET_REPOSITORY_PATH = "/absolute/path/to/facet"
 FACET_DATA_DIRECTORY = "/absolute/path/to/local-data"
 ```
 
 </details>
 
 <details>
-<summary>Claude Code JSON example</summary>
+<summary>Claude Code · .mcp.json</summary>
 
 ```json
 {
@@ -52,7 +67,7 @@ FACET_DATA_DIRECTORY = "/absolute/path/to/local-data"
       "command": "node",
       "args": ["/absolute/path/to/facet/dist/server/stdio.js"],
       "env": {
-        "FACET_REPOSITORY_PATH": "/absolute/path/to/project",
+        "FACET_REPOSITORY_PATH": "/absolute/path/to/facet",
         "FACET_DATA_DIRECTORY": "/absolute/path/to/local-data"
       }
     }
@@ -62,63 +77,59 @@ FACET_DATA_DIRECTORY = "/absolute/path/to/local-data"
 
 </details>
 
-### Try a search
+## Walkthrough
 
-If you indexed Facet, ask the client to find `openIndexStore` and show which files import its module. Each path is relative to the checkout. Line numbers start at 1 and include both ends of the range.
+With Facet itself indexed, ask your coding agent the following question.
 
-| Tool | Example arguments | Result |
-| --- | --- | --- |
-| `facet_index_status` | `{}` | Current commit, indexed commit and coverage |
-| `facet_search` | `{"query":"openIndexStore","path":"src","limit":5}` | Ranked passages with source and search mode |
-| `facet_find_symbol` | `{"name":"openIndexStore"}` | Exact, case-sensitive definitions |
-| `facet_dependencies` | `{"path":"src/store/sqlite.ts","direction":"incoming"}` | Direct imports and re-exports with source lines |
-| `facet_overview` | `{"area":"src"}` | Areas, documents, declared entry points and links |
+> Use Facet to find the definition of `openIndexStore`. Which files import its module? Show the commit, paths and line numbers.
 
-The optional `limit` is 1 through 20. For the overview it applies to each list. Use `.` for files at the root. The server can shorten a list to keep the encoded response within 60,000 bytes. If `truncated` is true, use a narrower query or path.
+### 1. Find the definition
 
-Dependency analysis uses relative paths and root `tsconfig.json` aliases. It records ambiguous imports as unresolved. It does not follow dynamic imports, `require` calls or workspace package mappings.
+The agent calls `facet_find_symbol` with `{"name":"openIndexStore"}`. In this local checkout, the result points to [src/store/sqlite.ts](src/store/sqlite.ts#L97-L116), lines 97–116. You can repeat the call in MCP Inspector.
 
-## Control what leaves the checkout
+![MCP Inspector showing the facet_find_symbol request for openIndexStore and its exported function definition in src/store/sqlite.ts.](docs/assets/symbol.png)
 
-Set `FACET_EXCLUDE` to comma-separated, repository-relative files or directories, for example `private,fixtures/restricted.md`. These are literal paths. Exclusions apply before Facet reads the blobs. Restart the server after a configuration change and run `refresh`. The index contains source text. Use a private local directory.
+### 2. Follow the imports
 
-By default Facet makes no model requests. The MCP client still receives evidence. Only enable hosted search for a project whose text can go to the selected endpoints. The embedding service receives committed passage text and search queries. The reranker receives the query and up to 20 passages. The server never takes a provider endpoint from an MCP call or a repository file.
+The agent calls `facet_dependencies` with `{"path":"src/store/sqlite.ts","direction":"incoming"}`. The diagram shows one imported name from each of three matching files.
 
-### Optional hosted search
+![Three files import the SQLite module. The reader imports openReader, the indexer imports publish, and the SQLite test imports openIndexStore.](docs/assets/imports.svg)
 
-Supply credentials through the local environment. Use a complete HTTPS URL for each operation. The two operations can use different providers.
+### 3. Check the source
 
-| Variable | Purpose |
+[The reader](src/engine/reader.ts#L4) imports `openReader`. [The indexer](src/indexer/index.ts#L5) imports `publish`. [The test](src/store/sqlite.test.ts#L13-L16) imports and calls `openIndexStore`. An import tells you which module a file depends on. Check the cited source to confirm a function call.
+
+Facet reads **committed files at `HEAD`**. Uncommitted edits stay out of the index. If `HEAD` changes, Facet withholds stale results until you run `node dist/cli/index.js refresh` again.
+
+## Tools
+
+All five tools are read-only. The CLI updates the index.
+
+| MCP tool | What it returns |
 | --- | --- |
-| `FACET_EMBEDDING_URL`, `FACET_EMBEDDING_MODEL`, `FACET_EMBEDDING_API_KEY` | Embedding endpoint, exact model ID and bearer credential |
-| `FACET_EMBEDDING_DIMENSIONS` | Expected vector length from 1 through 4096 |
-| `FACET_RERANK_URL`, `FACET_RERANK_MODEL`, `FACET_RERANK_API_KEY` | Optional reranking operation for a vector index |
-| `FACET_SECRET_SCAN` | Defaults to `true`. Withholds passages and queries that match a private key header or selected credential patterns. |
+| `facet_index_status` | Current and indexed commits, freshness and file counts |
+| `facet_search` | Ranked passages from code and documentation |
+| `facet_find_symbol` | Exact, case-sensitive definitions and line ranges |
+| `facet_dependencies` | Direct imports and re-exports in either direction |
+| `facet_overview` | Top-level areas, documents, entry points and links between areas |
 
-The scanner is a limited check. It can miss secrets. Exclude sensitive files before indexing. Withheld passages can still appear in local full-text results.
+Facet makes no model requests by default. Your MCP client receives the results. [Optional hosted search](docs/configuration.md#optional-hosted-search) sends source passages and queries to the providers you configure.
 
-The embedding endpoint must accept `{model, input}` and return `data` with one `{index, embedding}` per input. The reranker must accept `{model, query, documents, top_n}` and return `results` with one `{index, relevance_score}` per document. Both use zero-based indexes. See the [tested provider contract](src/provider/provider.test.ts).
+See [tool examples, limits and path rules](docs/configuration.md#tool-inputs-and-results) and [troubleshooting](docs/configuration.md#diagnose-a-result).
 
-## Diagnose a result
+## Contributing
 
-| Symptom | Action |
-| --- | --- |
-| `missing`, `stale` or `incompatible` | Check the paths and model settings. Run `refresh` in the same environment. |
-| `BUSY` | Wait for the active refresh to finish. A stopped process releases the lock. |
-| `full-text` when embeddings are configured | Read `warnings`. Check the credential, model and dimensions. |
-| `hybrid` when reranking is configured | The fused ranking is available. Check for a reranker warning or withheld input. |
-| A refresh failed | Fix the reported cause and retry. The last complete generation remains intact. For damaged storage, use a fresh private data directory. |
+Found a missed definition or an unresolved import? [Open an issue](https://github.com/istaari/facet/issues) with a minimal example, the tool arguments and the expected path and line. Remove private code and credentials first.
 
-## Verify changes
+For a code change, start with the [indexer](src/indexer), [search engine](src/engine) or [MCP tools](src/server/mcp.ts). Add a test beside the code you change. Run these checks before opening a pull request.
 
 ```sh
 pnpm check
 pnpm audit
 pnpm build
 pnpm smoke
-pnpm benchmark
 ```
 
-The benchmark creates 10,000 synthetic passages and uses a simulated embedding service. See the [measurements and method](docs/plan/search-performance.md#measurements) and the [architecture and design review](docs/architecture.md).
+[CI](https://github.com/istaari/facet/actions/workflows/check.yml) also tests the packaged CLI in a clean installation. For ranking or latency changes, run `pnpm benchmark` and compare the [benchmark results and method](docs/plan/search-performance.md#measurements).
 
-[Apache License 2.0](LICENSE)
+[Architecture](docs/architecture.md) · [Engineering guidelines](AGENTS.md) · [Publishing](docs/publishing.md#publish-a-version) · [Apache 2.0](LICENSE)
