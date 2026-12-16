@@ -1,24 +1,13 @@
-import { isUtf8 } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 
 import { FacetError } from "../errors.ts";
-import { inPath, isRepositoryPath, sourcePath } from "../paths.ts";
 
-const MAX_FILE = 1024 * 1024;
-const ignored = new Set([
-  "node_modules",
-  "dist",
-  "build",
-  "coverage",
-  "vendor",
-  "third_party",
-  "generated",
-  "__generated__",
-  ".next",
-  ".yarn",
-]);
+import { decodeFile, includePath, MAX_FILE, skipCounts } from "./files.ts";
+
+import type { Skipped, Snapshot } from "./files.ts";
+
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
 interface BlobInfo {
@@ -26,11 +15,6 @@ interface BlobInfo {
   oid: string;
   size: number;
 }
-
-export type Skipped = Record<
-  "nonRegular" | "excluded" | "generated" | "unsupported" | "oversized" | "binary" | "invalidPath",
-  number
->;
 
 export function gitExecutable(): string {
   const executable = process.platform === "win32" ? "git.exe" : "git";
@@ -103,23 +87,7 @@ function selectBlob(
   if (!oid || !objectId.test(oid) || !Number.isSafeInteger(size) || size < 0) {
     throw new FacetError("Invalid Git tree entry.");
   }
-  if (!isRepositoryPath(path)) {
-    skipped.invalidPath++;
-    return;
-  }
-  if (exclusions.some((value) => inPath(path, value))) {
-    skipped.excluded++;
-    return;
-  }
-  if (
-    path.split("/").some((part) => ignored.has(part)) ||
-    /\.(?:min|generated|gen)\.[^.]+$/i.test(path)
-  ) {
-    skipped.generated++;
-    return;
-  }
-  if (!sourcePath(path) && path !== "package.json" && path !== "tsconfig.json") {
-    skipped.unsupported++;
+  if (!includePath(path, exclusions, skipped)) {
     return;
   }
   if (size > MAX_FILE) {
@@ -149,19 +117,10 @@ function readBlobs(
     }
     const content = body.subarray(headerEnd + 1, end);
     cursor = end + 1;
-    if (content.includes(0) || !isUtf8(content)) {
-      skipped.binary++;
-      continue;
+    const text = decodeFile(path, content, skipped);
+    if (text !== undefined) {
+      files.set(path, text);
     }
-    const text = content.toString();
-    if (
-      /@generated\b|DO NOT EDIT\b/i.test(text.slice(0, 256)) &&
-      !/\.m(?:arkdown|d)$/i.test(path)
-    ) {
-      skipped.generated++;
-      continue;
-    }
-    files.set(path, text);
   }
 }
 
@@ -169,19 +128,11 @@ export function readSnapshot(
   root: string,
   commit: string,
   exclusions: readonly string[],
-): { files: Map<string, string>; skipped: Skipped } {
+): Snapshot {
   if (!objectId.test(commit)) {
     throw new FacetError("Invalid commit ID.");
   }
-  const skipped: Skipped = {
-    nonRegular: 0,
-    excluded: 0,
-    generated: 0,
-    unsupported: 0,
-    oversized: 0,
-    binary: 0,
-    invalidPath: 0,
-  };
+  const skipped = skipCounts();
   const files = new Map<string, string>();
   let batch: BlobInfo[] = [];
   let bytes = 0;
