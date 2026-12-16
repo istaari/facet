@@ -19,6 +19,8 @@
     "test": "node --import tsx --test \"src/**/*.test.ts\"",
     "check": "pnpm run format:check && pnpm run lint && pnpm run typecheck && pnpm run test",
     "build": "tsup",
+    "smoke": "node tooling/smoke.mjs",
+    "benchmark": "node --import tsx tooling/benchmark.mjs",
     "audit": "pnpm audit"
   },
   "pnpm": {

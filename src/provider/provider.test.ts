@@ -85,6 +85,7 @@ test("hosted input is opt-in, deduplicated and reused by content across commits"
   assert.equal(calls.length, 2);
   assert.deepEqual(JSON.parse(calls[1] ?? ""), { model: "fixture", input: ["cookie"] });
   const engine = new RetrievalEngine(config, send);
+  t.after(() => engine.close());
   const match = await engine.search("session");
   assert.equal(match.mode, "hybrid-reranked");
   assert.equal(match.results[0]?.path, "other.md");
@@ -128,6 +129,7 @@ test("fusion, invalid responses, outages and stale indexes have distinct outcome
   const unavailable: typeof fetch = (url) =>
     Promise.resolve(new Response(typeof url === "string" ? url : "", { status: 403 }));
   const offline = new RetrievalEngine(config, unavailable);
+  t.after(() => offline.close());
   const text = await offline.search("cookie");
   assert.equal(text.mode, "full-text");
   assert.equal(text.results[0]?.path, "beta.md");
@@ -137,6 +139,7 @@ test("fusion, invalid responses, outages and stale indexes have distinct outcome
     url === credentials.FACET_RERANK_URL ? unavailable(url) : send(url, opts),
   );
   const result = await hybrid.search("session");
+  t.after(() => hybrid.close());
   assert.equal(result.mode, "hybrid");
   assert.equal(result.results[0]?.path, "alpha.md");
   assert.deepEqual(result.warnings, ["RERANK_PROVIDER_REJECTED"]);
@@ -147,6 +150,7 @@ test("fusion, invalid responses, outages and stale indexes have distinct outcome
   await assert.rejects(refresh(config, false, wrong), /DIMENSIONS/);
   assert.equal(status(config).indexedCommit, original);
   const stale = new RetrievalEngine(config, send);
+  t.after(() => stale.close());
   const previous = calls.length;
   await assert.rejects(stale.search("session"), /refresh/);
   assert.equal(calls.length, previous);
@@ -178,6 +182,7 @@ test("a concurrent refresh during reranking cannot mix citations", async (t) => 
     return send(url, opts);
   });
   const result = await engine.search("cookie");
+  t.after(() => engine.close());
   assert.equal(result.commit, old);
   assert.equal(result.results[0]?.text, "cookie");
   assert.notEqual(status(config).indexedCommit, old);
@@ -217,4 +222,44 @@ test("model validation, response limits, timeouts and retry count", async () => 
     Promise.resolve(Response.json({ results: [duplicate, duplicate] })),
   );
   await assert.rejects(badRanks.rerank("q", ["a", "b"], AbortSignal.timeout(2000)), /INDEX/);
+});
+
+test("cached exact top k agrees with exhaustive scoring and reloads after publication", async (t) => {
+  const { root, data, write, commit } = fixture(t);
+  const env = { ...credentials, FACET_REPOSITORY_PATH: root, FACET_DATA_DIRECTORY: data };
+  const config = loadConfig(env);
+  const send: typeof fetch = (_url, options) => {
+    const body = options?.body;
+    assert.ok(typeof body === "string");
+    const { input } = requests.parse(JSON.parse(body));
+    assert.ok(input);
+    const entries = input.map((text, index) => {
+      const number = Number(text);
+      const embedding = text === "probe" ? [1, 0] : [Math.cos(number), Math.sin(number)];
+      return { index, embedding };
+    });
+    return Promise.resolve(Response.json({ data: entries }));
+  };
+  const ids = Array.from({ length: 97 }, (_, i) => i);
+  for (const id of ids) {
+    write("samples/" + String(id).padStart(3, "0") + ".md", String(id));
+  }
+  commit();
+  await refresh(config, false, send);
+  const engine = new RetrievalEngine(config, send);
+  t.after(() => engine.close());
+  const first = await engine.search("probe", "samples", 10);
+  ids.sort((a, b) => Math.cos(b) - Math.cos(a));
+  const expected = ids.slice(0, 10).map(String);
+  assert.deepEqual(
+    first.results.map((hit) => hit.text),
+    expected,
+  );
+  assert.deepEqual((await engine.search("probe", "unindexed")).results, []);
+  write("samples/000.md", "3");
+  commit();
+  await refresh(config, false, send);
+  const next = await engine.search("probe", "samples", 10);
+  assert.notEqual(first.generation, next.generation);
+  assert.equal(next.results[0]?.text, expected[1]);
 });

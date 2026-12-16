@@ -97,7 +97,9 @@ function initialize(db: Database.Database): void {
 export function openIndexStore(databasePath: string, readonly = false): Store {
   const db = new Database(databasePath, { readonly, timeout: 1500 });
   try {
-    if (!readonly) {
+    if (readonly) {
+      db.pragma("mmap_size = 67108864");
+    } else {
       initialize(db);
     }
     return {

@@ -20,6 +20,17 @@ export function freshness(
   return generation.commit === currentCommit ? "current" : "stale";
 }
 
+export function scaleWarning(generation: Generation): string | undefined {
+  if (
+    generation.coverage.passages > 10_000 ||
+    (generation.embedding &&
+      generation.embedding.count * generation.embedding.dimensions > 32 * 1024 * 1024)
+  ) {
+    return "Beyond the benchmark size. Measure latency and consider a specialized vector index.";
+  }
+  return undefined;
+}
+
 export function status(config: FacetConfig): Record<string, unknown> {
   const currentCommit = headCommit(config.repositoryPath);
   const store = openReader(config.databasePath);
@@ -34,6 +45,7 @@ export function status(config: FacetConfig): Record<string, unknown> {
       publishedAt: generation?.publishedAt ?? null,
       coverage: generation?.coverage ?? null,
       embedding: generation?.embedding ?? null,
+      warning: generation ? scaleWarning(generation) : undefined,
       indexed: Boolean(generation),
       ...(state === "current" ? {} : { message: "Run facet refresh." }),
     };

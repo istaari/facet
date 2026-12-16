@@ -1,11 +1,12 @@
-import { FacetError } from "../errors.ts";
 import { sensitive } from "../provider/config.ts";
 import { ProviderError } from "../provider/index.ts";
 
 import { hits, lexical } from "./lookup.ts";
 
 import type { ModelProvider } from "../provider/index.ts";
+import type { Generation } from "../store/sqlite.ts";
 import type { Hit } from "./lookup.ts";
+import type { VectorIndex } from "./vectors.ts";
 import type Database from "better-sqlite3";
 
 interface Scored {
@@ -16,32 +17,6 @@ interface Scored {
 function top(items: Scored[], limit: number): number[] {
   items.sort((a, b) => b.score - a.score || a.id - b.id);
   return items.slice(0, limit).map((item) => item.id);
-}
-
-function exact(
-  db: Database.Database,
-  vector: Float32Array,
-  path: string | undefined,
-  limit: number,
-): number[] {
-  const sql = `SELECT v.id,v.data FROM vectors v JOIN passages p USING(id)
-    WHERE (@path IS NULL OR p.path=@path OR (p.path>=@path||'/' AND p.path<@path||'0'))`;
-  const params = { path: path ?? null };
-  const scores: Scored[] = [];
-  const query = db.prepare<typeof params, { id: number; data: Buffer }>(sql);
-  for (const { id, data } of query.iterate(params)) {
-    if (data.byteLength !== vector.byteLength) {
-      throw new FacetError("Invalid vector. Run facet rebuild.");
-    }
-    // Both operands are unit vectors, so the dot product is cosine similarity.
-    const values = new Float32Array(data.buffer, data.byteOffset, vector.length);
-    let score = 0;
-    for (let i = 0; i < values.length; i++) {
-      score += (values[i] ?? 0) * (vector[i] ?? 0);
-    }
-    scores.push({ id, score });
-  }
-  return top(scores, limit);
 }
 
 export function fuse(lists: number[][], limit: number): number[] {
@@ -64,14 +39,19 @@ export interface SearchInput {
   vector: Float32Array | undefined;
 }
 
-export function candidates(db: Database.Database, input: SearchInput): Hit[] {
+export function candidates(
+  db: Database.Database,
+  input: SearchInput,
+  vectors: VectorIndex,
+  generation: Generation,
+): Hit[] {
   const { query, path, limit, vector } = input;
   const count = vector ? Math.max(limit * 3, 40) : limit;
   const ids = lexical(db, query, path, count);
   if (!vector) {
     return hits(db, ids);
   }
-  const nearest = exact(db, vector, path, count);
+  const nearest = vectors.nearest(db, generation, vector, path, count);
   return hits(db, fuse([ids, nearest], Math.min(20, limit * 2)));
 }
 

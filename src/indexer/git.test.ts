@@ -3,6 +3,7 @@ import { symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { trackHead } from "../engine/head.ts";
 import { fixture } from "../fixture.ts";
 
 import { checkoutRoot, headCommit, readSnapshot } from "./git.ts";
@@ -44,4 +45,24 @@ test("snapshot batches only eligible committed Git blobs", (t) => {
     invalidPath: 0,
   };
   assert.deepEqual(skipped, expected);
+});
+
+test("live HEAD follows loose and packed refs, detached commits and linked worktrees", (t) => {
+  const { root, data, write, commit, run } = fixture(t);
+  write("one.md", "one");
+  const first = commit();
+  const current = trackHead(root);
+  run("pack-refs", "--all");
+  assert.equal(current(), first);
+  assert.equal(current(), first);
+  write("one.md", "two");
+  const second = commit();
+  assert.equal(current(), second);
+  run("pack-refs", "--all");
+  assert.equal(current(), second);
+  run("switch", "-q", "--detach", first);
+  assert.equal(current(), first);
+  run("worktree", "add", "-q", data, "main");
+  assert.equal(trackHead(data)(), second);
+  assert.equal(current(), first);
 });

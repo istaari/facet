@@ -1,7 +1,7 @@
 import { defineConfig, type Options } from "tsup";
 
-// Build the developer CLI and the MCP stdio server as two standalone Node
-// executables. Keep better-sqlite3 external because it is a native addon and
+// Separate entry points keep the compiler out of status and server startup.
+// Keep better-sqlite3 external because it is a native addon and
 // cannot be bundled; its prebuilt binary loads from node_modules at runtime.
 const options: Options = {
   entry: {
@@ -11,7 +11,7 @@ const options: Options = {
   format: ["esm"],
   platform: "node",
   target: "node22",
-  splitting: false,
+  splitting: true,
   clean: true,
   external: ["better-sqlite3"],
 };
