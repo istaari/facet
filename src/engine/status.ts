@@ -33,6 +33,7 @@ export function status(config: FacetConfig): Record<string, unknown> {
       generation: generation?.id ?? null,
       publishedAt: generation?.publishedAt ?? null,
       coverage: generation?.coverage ?? null,
+      embedding: generation?.embedding ?? null,
       indexed: Boolean(generation),
       ...(state === "current" ? {} : { message: "Run facet refresh." }),
     };

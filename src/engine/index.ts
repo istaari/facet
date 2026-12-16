@@ -1,8 +1,10 @@
 import { FacetError } from "../errors.ts";
 import { headCommit } from "../indexer/git.ts";
+import { ModelProvider } from "../provider/index.ts";
 import { openReader, readGeneration } from "../store/sqlite.ts";
 
-import { dependencies, hits, lexical, overview, symbols } from "./lookup.ts";
+import { dependencies, overview, symbols, type Hit } from "./lookup.ts";
+import { candidates, queryVector, reranked } from "./rank.ts";
 import { freshness } from "./status.ts";
 
 import type { FacetConfig } from "../cli/config.ts";
@@ -40,14 +42,63 @@ function citation(generation: Generation): {
   return { commit: generation.commit, generation: generation.id, coverage: generation.coverage };
 }
 
-export class RetrievalEngine {
-  constructor(private readonly config: FacetConfig) {}
+export type SearchResponse = ReturnType<typeof citation> & {
+  results: Hit[];
+  mode: "full-text" | "hybrid" | "hybrid-reranked";
+  warnings: string[];
+  providerMs: number;
+};
 
-  search(query: string, path?: string, limit = 5): Record<string, unknown> {
-    return snapshot(this.config, (db, generation) => {
-      const results = hits(db, lexical(db, query, path, limit));
-      return { ...citation(generation), mode: "full-text", results };
-    });
+export class RetrievalEngine {
+  private readonly provider: ModelProvider | undefined;
+
+  constructor(
+    private readonly config: FacetConfig,
+    send: typeof fetch = fetch,
+  ) {
+    if (config.models) {
+      this.provider = new ModelProvider(config.models, send);
+    }
+  }
+
+  async search(
+    query: string,
+    path?: string,
+    limit = 5,
+    signal?: AbortSignal,
+  ): Promise<SearchResponse> {
+    const warnings: string[] = [];
+    const provider = this.provider;
+    const timeout = AbortSignal.timeout(4000);
+    const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    let providerMs = 0;
+    let vector: Float32Array | undefined;
+    if (provider) {
+      // Do not send queries for stale or missing indexes. Never await a provider inside SQLite.
+      snapshot(this.config, () => undefined);
+      const start = performance.now();
+      vector = await queryVector(provider, query, deadline, warnings);
+      providerMs += performance.now() - start;
+    }
+    const input = { query, path, limit, vector };
+    const { meta, items } = snapshot(this.config, (db, generation) => ({
+      meta: citation(generation),
+      items: candidates(db, input),
+    }));
+    let ranked: Hit[] | undefined;
+    if (provider && vector) {
+      const start = performance.now();
+      ranked = await reranked(provider, query, items, deadline, warnings);
+      providerMs += performance.now() - start;
+    }
+    const mode = vector ? "hybrid" : "full-text";
+    return {
+      ...meta,
+      results: (ranked ?? items).slice(0, limit),
+      mode: ranked ? "hybrid-reranked" : mode,
+      warnings,
+      providerMs,
+    };
   }
 
   symbols(name: string, path?: string, limit = 10): Record<string, unknown> {

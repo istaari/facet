@@ -44,7 +44,8 @@ export function createFacetServer(config: FacetConfig = loadConfig()): McpServer
       }),
       annotations,
     },
-    (input) => respond(() => engine.search(input.query, input.path, input.limit)),
+    (input, extra) =>
+      respond(() => engine.search(input.query, input.path, input.limit, extra.signal)),
   );
   server.registerTool(
     "facet_find_symbol",

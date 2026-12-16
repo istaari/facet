@@ -7,6 +7,7 @@ import { z } from "zod";
 import { FacetError } from "../errors.ts";
 import { checkoutRoot } from "../indexer/git.ts";
 import { isRepositoryPath } from "../paths.ts";
+import { modelConfig, type Models } from "../provider/config.ts";
 
 export class ConfigError extends FacetError {
   constructor(message: string) {
@@ -27,6 +28,7 @@ export interface FacetConfig {
   databasePath: string;
   exclusions: string[];
   fingerprint: string;
+  models: Models | undefined;
 }
 
 function canonicalPath(path: string): string {
@@ -68,6 +70,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): FacetConfig {
     throw new ConfigError("Use repository-relative paths in FACET_EXCLUDE.");
   }
   const databasePath = join(dataDirectory, "facet-" + digest(repositoryPath), "index.sqlite");
-  const fingerprint = digest(JSON.stringify({ version: 1, repositoryPath, exclusions }));
-  return { repositoryPath, dataDirectory, databasePath, exclusions, fingerprint };
+  const models = modelConfig(env);
+  const settings = {
+    version: 1,
+    repositoryPath,
+    exclusions,
+    embedding: models?.identity,
+    scan: models?.scan,
+  };
+  const fingerprint = digest(JSON.stringify(settings));
+  return { repositoryPath, dataDirectory, databasePath, exclusions, fingerprint, models };
 }

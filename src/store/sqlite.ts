@@ -7,7 +7,7 @@ import { z } from "zod";
 import { FacetError } from "../errors.ts";
 import { areaOf } from "../paths.ts";
 
-import type { IndexedFile } from "../indexer/extract.ts";
+import type { IndexedFile, Passage } from "../indexer/extract.ts";
 import type { RepositoryIndexStore } from "./index.ts";
 
 export class Fts5UnavailableError extends FacetError {
@@ -28,7 +28,18 @@ const coverageFields = {
   dependencies: count,
   skipped: z.record(z.string(), count),
 };
+export interface StoredVector {
+  digest: string;
+  data: Buffer;
+}
+const embeddingFields = {
+  identity: z.string().length(64),
+  model: z.string(),
+  dimensions: count.min(1).max(4096),
+  count,
+};
 const generationFields = {
+  embedding: z.object(embeddingFields).optional(),
   id: z.uuid(),
   commit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
   fingerprint: z.string().length(64),
@@ -53,22 +64,26 @@ const schema = `
    kind TEXT NOT NULL,specifier TEXT NOT NULL,status TEXT NOT NULL,target TEXT REFERENCES files);
  CREATE INDEX IF NOT EXISTS outgoing ON dependencies(path,line);
  CREATE INDEX IF NOT EXISTS incoming ON dependencies(target,path,line);
- PRAGMA user_version = 1;
+ CREATE TABLE IF NOT EXISTS vectors(id INTEGER PRIMARY KEY REFERENCES passages, digest TEXT NOT NULL, data BLOB NOT NULL);
+ CREATE INDEX IF NOT EXISTS by_digest ON vectors(digest);
+ PRAGMA user_version = 2;
 `;
 
 function initialize(db: Database.Database): void {
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
   const version = db.pragma("user_version", { simple: true });
-  if (version !== 0 && version !== 1) {
+  if (version !== 0 && version !== 1 && version !== 2) {
     throw new FacetError("The index schema is incompatible. Use a new data directory.");
   }
-  if (version === 1) {
+  if (version === 2) {
     return;
   }
   try {
     db.transaction(() => {
-      db.exec("DROP TABLE IF EXISTS passage_fts");
+      if (version === 0) {
+        db.exec("DROP TABLE IF EXISTS passage_fts");
+      }
       db.exec(schema);
     })();
   } catch (error) {
@@ -99,14 +114,20 @@ export function openIndexStore(databasePath: string, readonly = false): Store {
 }
 
 export function readGeneration(db: Database.Database): Generation | undefined {
-  if (db.pragma("user_version", { simple: true }) !== 1) {
+  const version = db.pragma("user_version", { simple: true });
+  if (version !== 2 && version !== 1) {
     return undefined;
   }
   const row = db.prepare<[], { record: string }>("SELECT record FROM generation WHERE id=1").get();
   return row ? generationSchema.parse(JSON.parse(row.record)) : undefined;
 }
 
-function insertFiles(db: Database.Database, files: IndexedFile[]): void {
+function insertFiles(
+  db: Database.Database,
+  files: IndexedFile[],
+  vectors: Map<Passage, StoredVector>,
+): void {
+  const vector = db.prepare("INSERT INTO vectors VALUES(?,?,?)");
   const file = db.prepare("INSERT INTO files VALUES(?,?,?,?)");
   const passage = db.prepare(
     "INSERT INTO passages(path,startLine,endLine,name,text) VALUES(?,?,?,?,?)",
@@ -118,7 +139,17 @@ function insertFiles(db: Database.Database, files: IndexedFile[]): void {
   }
   for (const { path, passages, symbols, dependencies } of files) {
     for (const part of passages) {
-      passage.run(path, part.startLine, part.endLine, part.name, part.text);
+      const { lastInsertRowid } = passage.run(
+        path,
+        part.startLine,
+        part.endLine,
+        part.name,
+        part.text,
+      );
+      const row = vectors.get(part);
+      if (row) {
+        vector.run(lastInsertRowid, row.digest, row.data);
+      }
     }
     for (const item of symbols) {
       symbol.run(item.name, item.kind, path, item.startLine, item.endLine, Number(item.exported));
@@ -134,12 +165,13 @@ export function publish(
   files: IndexedFile[],
   generation: Generation,
   validate: () => void,
+  vectors = new Map<Passage, StoredVector>(),
 ): void {
   const record = JSON.stringify(generationSchema.parse(generation));
   db.transaction(() => {
     db.exec(`INSERT INTO passage_fts(passage_fts) VALUES('delete-all');
-      DELETE FROM dependencies; DELETE FROM symbols; DELETE FROM passages; DELETE FROM files;`);
-    insertFiles(db, files);
+      DELETE FROM vectors; DELETE FROM dependencies; DELETE FROM symbols; DELETE FROM passages; DELETE FROM files;`);
+    insertFiles(db, files, vectors);
     db.exec("INSERT INTO passage_fts(rowid,path,name,text) SELECT id,path,name,text FROM passages");
     db.prepare("INSERT OR REPLACE INTO generation VALUES(1,?)").run(record);
     validate();
