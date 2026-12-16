@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { z } from "zod";
 
 import { FacetError } from "../errors.ts";
-import { checkoutRoot } from "../indexer/git.ts";
+import { projectRoot } from "../indexer/source.ts";
 import { isRepositoryPath } from "../paths.ts";
 import { modelConfig, type Models } from "../provider/config.ts";
 
@@ -55,11 +55,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): FacetConfig {
   if (!repo.success || !data.success) {
     throw new ConfigError("Set FACET_REPOSITORY_PATH and FACET_DATA_DIRECTORY.");
   }
-  const repositoryPath = checkoutRoot(repo.data);
+  const repositoryPath = projectRoot(repo.data);
   const dataDirectory = canonicalPath(data.data);
   const diff = relative(repositoryPath, dataDirectory);
   if (!isAbsolute(diff) && diff !== ".." && !diff.startsWith(".." + sep)) {
-    throw new ConfigError("Choose a data directory outside the checkout.");
+    throw new ConfigError("Choose a data directory outside the project.");
   }
   const exclusions = env.FACET_EXCLUDE
     ? [...new Set(env.FACET_EXCLUDE.split(",").map((s) => s.trim()))].sort((a, b) =>

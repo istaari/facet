@@ -5,7 +5,6 @@ import { z } from "zod";
 import manifest from "../../package.json" with { type: "json" };
 import { loadConfig } from "../cli/config.ts";
 import { RetrievalEngine } from "../engine/index.ts";
-import { status } from "../engine/status.ts";
 import { isRepositoryPath } from "../paths.ts";
 
 import { respond } from "./index.ts";
@@ -28,11 +27,12 @@ export function createFacetServer(config: FacetConfig = loadConfig()): McpServer
   server.registerTool(
     INDEX_STATUS_TOOL,
     {
-      description: "Get current and indexed Git commits, freshness and coverage.",
+      description:
+        "Get the source mode, Git commits or filesystem snapshots, freshness and coverage.",
       inputSchema: z.strictObject({}),
       annotations,
     },
-    () => respond(() => status(config)),
+    () => respond(() => engine.status()),
   );
   server.registerTool(
     "facet_search",

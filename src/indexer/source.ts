@@ -1,11 +1,31 @@
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
+import { z } from "zod";
+
 import { FacetError } from "../errors.ts";
 
 import { checkoutRoot } from "./git.ts";
 
-export type SourceMode = "git" | "filesystem";
+// Existing Git generations have a commit and no sourceMode field.
+export const revisionSchema = z.union([
+  z.object({
+    sourceMode: z.literal("git").default("git"),
+    commit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+  }),
+  z.object({
+    sourceMode: z.literal("filesystem"),
+    commit: z.null(),
+    snapshot: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
+]);
+export type Revision = z.infer<typeof revisionSchema>;
+
+export function sameRevision(left: Revision, right: Revision): boolean {
+  return left.sourceMode === "git"
+    ? left.commit === right.commit
+    : right.sourceMode === "filesystem" && left.snapshot === right.snapshot;
+}
 
 function hasEntry(directory: string, name: string): boolean {
   return lstatSync(join(directory, name), { throwIfNoEntry: false }) !== undefined;
@@ -18,7 +38,7 @@ export function hasGitMetadata(directory: string): boolean {
   );
 }
 
-export function sourceMode(root: string): SourceMode {
+export function sourceMode(root: string): Revision["sourceMode"] {
   // A linked worktree has a .git file. Errors in a checkout must never expose dirty files.
   if (hasGitMetadata(root)) {
     return "git";

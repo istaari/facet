@@ -1,8 +1,29 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { FilesystemSource } from "../indexer/filesystem.ts";
 import { git, headCommit } from "../indexer/git.ts";
+import { sourceMode } from "../indexer/source.ts";
 import { isRepositoryPath } from "../paths.ts";
+
+import type { FacetConfig } from "../cli/config.ts";
+import type { Revision } from "../indexer/source.ts";
+
+export function trackRevision(config: FacetConfig): () => Revision {
+  const { repositoryPath: root, exclusions } = config;
+  let head: (() => string) | undefined;
+  let folder: FilesystemSource | undefined;
+  return () => {
+    if (sourceMode(root) === "git") {
+      folder = undefined;
+      head ??= trackHead(root);
+      return { sourceMode: "git", commit: head() };
+    }
+    head = undefined;
+    folder ??= new FilesystemSource(root, exclusions);
+    return { sourceMode: "filesystem", commit: null, snapshot: folder.revision() };
+  };
+}
 
 function readRef(path: string): string | undefined {
   const stat = lstatSync(path, { throwIfNoEntry: false });

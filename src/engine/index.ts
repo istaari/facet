@@ -7,14 +7,18 @@ import { scaleWarning } from "./status.ts";
 import { VectorIndex } from "./vectors.ts";
 
 import type { FacetConfig } from "../cli/config.ts";
+import type { Revision } from "../indexer/source.ts";
 import type { Generation } from "../store/sqlite.ts";
 
-function citation(generation: Generation): {
-  commit: string;
+function citation(generation: Generation): Revision & {
   generation: string;
   coverage: Generation["coverage"];
 } {
-  return { commit: generation.commit, generation: generation.id, coverage: generation.coverage };
+  const { id, coverage, sourceMode, commit } = generation;
+  const meta = { generation: id, coverage };
+  return sourceMode === "git"
+    ? { ...meta, sourceMode, commit }
+    : { ...meta, sourceMode, commit, snapshot: generation.snapshot };
 }
 
 export type SearchResponse = ReturnType<typeof citation> & {
@@ -34,6 +38,10 @@ export class RetrievalEngine {
     if (config.models) {
       this.provider = new ModelProvider(config.models, send);
     }
+  }
+
+  status(): Record<string, unknown> {
+    return this.reader.status();
   }
 
   close(): void {

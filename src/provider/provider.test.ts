@@ -7,7 +7,7 @@ import { loadConfig } from "../cli/config.ts";
 import { RetrievalEngine } from "../engine/index.ts";
 import { fuse } from "../engine/rank.ts";
 import { status } from "../engine/status.ts";
-import { fixture } from "../fixture.ts";
+import { fixture, folderFixture } from "../fixture.ts";
 import { refresh } from "../indexer/index.ts";
 
 import { modelConfig } from "./config.ts";
@@ -262,4 +262,42 @@ test("cached exact top k agrees with exhaustive scoring and reloads after public
   const next = await engine.search("probe", "samples", 10);
   assert.notEqual(first.generation, next.generation);
   assert.equal(next.results[0]?.text, expected[1]);
+});
+
+test("filesystem refresh rolls back on concurrent edits and blocks stale hosted searches", async (t) => {
+  const { root, data, write } = folderFixture(t);
+  const env = {
+    ...credentials,
+    FACET_REPOSITORY_PATH: root,
+    FACET_DATA_DIRECTORY: data,
+    FACET_EXCLUDE: "private",
+  };
+  const config = loadConfig(env);
+  write("note.md", "first");
+  write("private/notes.md", "excluded");
+  const calls: string[] = [];
+  const send = fake(calls);
+  const previous = await refresh(config, false, send);
+  assert.doesNotMatch(calls.join(""), /excluded/);
+  write("note.md", "second");
+  await assert.rejects(
+    refresh(config, false, (url, options) => {
+      write("note.md", "third");
+      return send(url, options);
+    }),
+    /Project files changed/,
+  );
+  assert.equal(status(config).generation, previous.generation.id);
+  assert.equal(status(config).state, "stale");
+  const engine = new RetrievalEngine(config, send);
+  t.after(() => engine.close());
+  const count = calls.length;
+  await assert.rejects(engine.search("third"), /refresh/);
+  assert.equal(calls.length, count);
+  await refresh(config, false, send);
+  const result = await engine.search("third");
+  assert.equal(result.sourceMode, "filesystem");
+  assert.equal(result.snapshot, status(config).currentSnapshot);
+  assert.equal(result.mode, "hybrid-reranked");
+  assert.equal(result.results[0]?.text, "third");
 });

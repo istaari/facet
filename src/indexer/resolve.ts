@@ -44,7 +44,7 @@ function metadata(files: Map<string, string>, path: string): unknown {
   if (!text) {
     return {};
   }
-  // Parse committed JSON with comments. Do not follow extends or load plugins.
+  // Parse snapshot metadata with comments. Do not follow extends or load plugins.
   const result = ts.parseConfigFileTextToJson(path, text);
   return result.error ? {} : result.config;
 }

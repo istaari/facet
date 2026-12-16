@@ -3,20 +3,24 @@ import { statSync } from "node:fs";
 import { FacetError } from "../errors.ts";
 import { openReader, readGeneration } from "../store/sqlite.ts";
 
-import { trackHead } from "./head.ts";
-import { freshness } from "./status.ts";
+import { trackRevision } from "./head.ts";
+import { freshness, status } from "./status.ts";
 
 import type { FacetConfig } from "../cli/config.ts";
 import type { Generation, Store } from "../store/sqlite.ts";
 import type Database from "better-sqlite3";
 
 export class IndexReader {
-  private readonly head: () => string;
+  private readonly current: ReturnType<typeof trackRevision>;
   private store: Store | undefined;
   private identity: string | undefined;
 
   constructor(private readonly config: FacetConfig) {
-    this.head = trackHead(config.repositoryPath);
+    this.current = trackRevision(config);
+  }
+
+  status(): Record<string, unknown> {
+    return status(this.config, this.current());
   }
 
   private connection(): Database.Database {
@@ -35,8 +39,8 @@ export class IndexReader {
   }
 
   snapshot<T>(read: (db: Database.Database, generation: Generation) => T): T {
-    const current = this.head();
     const db = this.connection();
+    const current = this.current();
     return db.transaction(() => {
       const generation = readGeneration(db);
       const state = freshness(this.config, current, generation);

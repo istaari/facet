@@ -2,7 +2,7 @@
 
 ## Install a release
 
-Use Git and Node.js 24. Until the first stable release, [build from source](../README.md). After a maintainer publishes a version, use an account with read access to `@istaari/facet` on GitHub Packages.
+Use Node.js 24 and an account with read access to `@istaari/facet` on GitHub Packages. The [v0.1.0 release](https://github.com/istaari/facet/releases/tag/v0.1.0) requires Git. For filesystem mode, [build from source](../README.md#quick-start).
 
 For the password prompt, use a [personal access token (classic) with `read:packages`](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry). The login command routes the `@istaari` scope to GitHub Packages.
 
@@ -12,7 +12,7 @@ npm install --global @istaari/facet
 facet --help
 ```
 
-From the root of the Git checkout you want to search, run the following commands.
+Run these commands from the project root.
 
 ```sh
 export FACET_REPOSITORY_PATH="$PWD"
@@ -31,6 +31,6 @@ facet status
 
 A push, a tag alone or a prerelease cannot publish a package. The [release workflow](../.github/workflows/publish.yml) calls the [checks workflow](../.github/workflows/check.yml). The build removes the leading `v` and sets the version in its temporary checkout. The source version stays at `0.0.0`.
 
-The checks build the server and install the tarball in a clean directory. The smoke test checks the installed CLI, reported MCP version, tool discovery, a search and an invalid path. The publish job downloads this tarball and runs `npm publish` with scripts disabled. Only this job has `packages: write`. It uses the built-in `GITHUB_TOKEN`. No npm token is required.
+The checks build the server and install the tarball in a clean directory. The smoke test checks both source modes, the installed CLI, reported MCP version, tool discovery, a search and an invalid path. The publish job downloads this tarball and runs `npm publish` with scripts disabled. Only this job has `packages: write`. It uses the built-in `GITHUB_TOKEN`. No npm token is required.
 
 If publication fails with a permission error, check the repository's package creation policy and the package's Actions access. If the version already exists, publish a new release with a higher version.

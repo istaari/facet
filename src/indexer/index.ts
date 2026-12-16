@@ -6,15 +6,51 @@ import { publish, readGeneration, withWriter } from "../store/sqlite.ts";
 
 import { documentVectors } from "./embeddings.ts";
 import { extract } from "./extract.ts";
+import { FilesystemSource } from "./filesystem.ts";
 import { headCommit, readSnapshot } from "./git.ts";
+import { sameRevision, sourceMode } from "./source.ts";
 
 import type { FacetConfig } from "../cli/config.ts";
 import type { Generation } from "../store/sqlite.ts";
+import type { Snapshot } from "./files.ts";
+import type { Revision } from "./source.ts";
 
 export interface RefreshResult {
   generation: Generation;
   changed: boolean;
   durationMs: number;
+}
+
+interface SourceSnapshot {
+  revision: Revision;
+  read: () => Snapshot;
+  validate: () => void;
+}
+
+function capture({ repositoryPath: root, exclusions }: FacetConfig): SourceSnapshot {
+  if (sourceMode(root) === "git") {
+    const commit = headCommit(root);
+    return {
+      revision: { sourceMode: "git", commit },
+      read: () => readSnapshot(root, commit, exclusions),
+      validate: () => {
+        if (commit !== headCommit(root)) {
+          throw new FacetError("HEAD changed. Run facet refresh again.", "HEAD_CHANGED");
+        }
+      },
+    };
+  }
+  const source = new FilesystemSource(root, exclusions);
+  const { snapshot, files, skipped } = source.read();
+  return {
+    revision: { sourceMode: "filesystem", commit: null, snapshot },
+    read: () => ({ files, skipped }),
+    validate: () => {
+      if (sourceMode(root) !== "filesystem" || source.revision() !== snapshot) {
+        throw new FacetError("Project files changed. Run facet refresh again.", "SOURCE_CHANGED");
+      }
+    },
+  };
 }
 
 export function refresh(
@@ -23,14 +59,18 @@ export function refresh(
   send: typeof fetch = fetch,
 ): Promise<RefreshResult> {
   const start = performance.now();
-  const { repositoryPath, databasePath, fingerprint, exclusions } = config;
+  const { databasePath, fingerprint } = config;
   return withWriter(databasePath, async (db) => {
-    const commit = headCommit(repositoryPath);
+    const source = capture(config);
     const previous = readGeneration(db);
-    if (!force && previous?.commit === commit && previous.fingerprint === fingerprint) {
+    if (
+      !force &&
+      previous?.fingerprint === fingerprint &&
+      sameRevision(previous, source.revision)
+    ) {
       return { generation: previous, changed: false, durationMs: performance.now() - start };
     }
-    const snapshot = readSnapshot(repositoryPath, commit, exclusions);
+    const snapshot = source.read();
     const files = extract(snapshot.files);
     const coverage = {
       files: files.length,
@@ -60,22 +100,12 @@ export function refresh(
     const generation = {
       embedding,
       id: randomUUID(),
-      commit,
+      ...source.revision,
       fingerprint,
       publishedAt: new Date().toISOString(),
       coverage,
     };
-    publish(
-      db,
-      files,
-      generation,
-      () => {
-        if (commit !== headCommit(repositoryPath)) {
-          throw new FacetError("HEAD changed. Run facet refresh again.", "HEAD_CHANGED");
-        }
-      },
-      vectors,
-    );
+    publish(db, files, generation, source.validate, vectors);
     return { generation, changed: true, durationMs: performance.now() - start };
   });
 }

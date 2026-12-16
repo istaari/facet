@@ -12,17 +12,17 @@ Usage:
   facet <command> [options]
 
 Commands:
-  refresh   Index committed code and documentation at HEAD.
+  refresh   Index Git HEAD or the saved files in a plain folder.
   rebuild   Force a new index even if the current one is fresh.
-  status    Report freshness and coverage as JSON.
+  status    Report source mode, freshness and coverage as JSON.
   serve     Start the MCP server over stdio.
 
 Options:
   -h, --help    Show this help text.
 
 Configuration (environment):
-  FACET_REPOSITORY_PATH     Root of the Git checkout.
-  FACET_DATA_DIRECTORY      Local data directory outside the checkout.
+  FACET_REPOSITORY_PATH     Root of a Git checkout or a local folder.
+  FACET_DATA_DIRECTORY      Local data directory outside the project.
   FACET_EXCLUDE             Optional comma-separated paths to skip.
 `;
 

@@ -1,7 +1,7 @@
 {
   "name": "@istaari/facet",
   "version": "0.0.0",
-  "description": "A local MCP server for searching committed code, definitions, imports and Markdown.",
+  "description": "Search code and Markdown, find definitions and trace imports in Git checkouts and plain folders over MCP.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { z } from "zod";
 
 import { FacetError } from "../errors.ts";
+import { revisionSchema } from "../indexer/source.ts";
 import { areaOf } from "../paths.ts";
 
 import type { IndexedFile, Passage } from "../indexer/extract.ts";
@@ -41,12 +42,11 @@ const embeddingFields = {
 const generationFields = {
   embedding: z.object(embeddingFields).optional(),
   id: z.uuid(),
-  commit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
   fingerprint: z.string().length(64),
   publishedAt: z.iso.datetime(),
   coverage: z.object(coverageFields),
 };
-const generationSchema = z.object(generationFields);
+const generationSchema = z.object(generationFields).and(revisionSchema);
 export type Generation = z.infer<typeof generationSchema>;
 
 const schema = `

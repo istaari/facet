@@ -30,10 +30,10 @@ Use Facet with a local folder that has no Git repository. Keep the [Git snapshot
 
 **Done when** The CLI and MCP server agree on the current snapshot.
 
-- [ ] **Task 2** Publish and check the selected revision. Keep existing Git indexes readable.
+- [x] **Task 2** Publish and check the selected revision. Keep existing Git indexes readable.
   - **Depends on** Task 1.
   - **Verify** Test refresh, rebuild, unchanged and stale states, mode changes and rollback. Check earlier Git records.
-- [ ] **Task 3** Return source details through all five tools. Update the user and architecture guides.
+- [x] **Task 3** Return source details through all five tools. Update the user and architecture guides.
   - **Depends on** Task 2.
   - **Verify** Run SDK and stdio tests with and without Git. Verify examples, links and diagrams.
 
@@ -42,8 +42,8 @@ Use Facet with a local folder that has no Git repository. Keep the [Git snapshot
 | ID | Acceptance criterion | Verified by | Status |
 | --- | --- | --- | --- |
 | AC-001 | A plain folder works without Git and Git selection stays strict. | Task 1 | Pass |
-| AC-002 | Only a complete and current snapshot supplies results. | Task 2 | Pending |
-| AC-003 | The client sees the selected mode and can use all five tools. | Task 3 | Pending |
+| AC-002 | Only a complete and current snapshot supplies results. | Task 2 | Pass |
+| AC-003 | The client sees the selected mode and can use all five tools. | Task 3 | Pass |
 
 ## Definition of done
 

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { statSync, symlinkSync } from "node:fs";
+import { renameSync, statSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 import { loadConfig } from "../cli/config.ts";
 import { status } from "../engine/status.ts";
-import { fixture } from "../fixture.ts";
+import { fixture, folderFixture } from "../fixture.ts";
 import { extract } from "../indexer/extract.ts";
 import { refresh } from "../indexer/index.ts";
 
@@ -90,4 +90,72 @@ test("refresh respects checkout boundaries, commits, exclusions and forced rebui
   assert.equal(status(excluded).state, "incompatible");
   assert.equal((await refresh(excluded)).generation.coverage.files, 0);
   assert.throws(() => loadConfig({ ...clean, FACET_EXCLUDE: "../escape" }));
+});
+
+test("plain folders support refresh, rebuild and content-based freshness without Git", async (t) => {
+  const { root, data, write } = folderFixture(t);
+  const env = { FACET_REPOSITORY_PATH: root, FACET_DATA_DIRECTORY: data, FACET_EXCLUDE: "private" };
+  const config = loadConfig(env);
+  assert.throws(() => loadConfig({ ...env, FACET_DATA_DIRECTORY: join(root, "index") }), /outside/);
+  assert.equal(status(config).sourceMode, "filesystem");
+  assert.equal(status(config).state, "missing");
+  const empty = await refresh(config);
+  assert.equal(empty.generation.coverage.files, 0);
+  write("src/a.ts", "export const one = 1;");
+  write("private/key.md", "private");
+  assert.equal(status(config).state, "stale");
+  const first = await refresh(config);
+  assert.equal(first.generation.sourceMode, "filesystem");
+  assert.equal(first.generation.commit, null);
+  assert.equal(first.generation.coverage.files, 1);
+  const current = status(config);
+  assert.equal(current.state, "current");
+  assert.equal(current.currentCommit, null);
+  assert.equal(current.indexedCommit, null);
+  assert.equal(current.indexedSnapshot, first.generation.snapshot);
+  assert.equal(current.currentSnapshot, current.indexedSnapshot);
+  assert.match(first.generation.snapshot, /^[a-f0-9]{64}$/);
+  write("private/key.md", "changed");
+  assert.equal((await refresh(config)).changed, false);
+  const forced = await refresh(config, true);
+  assert.notEqual(forced.generation.id, first.generation.id);
+  assert.equal(status(config).indexedSnapshot, first.generation.snapshot);
+  write("src/a.ts", "export const two = 2;");
+  assert.equal(status(config).state, "stale");
+  const second = await refresh(config);
+  assert.equal(second.generation.sourceMode, "filesystem");
+  assert.notEqual(second.generation.snapshot, first.generation.snapshot);
+  const different = loadConfig({ ...env, FACET_EXCLUDE: "private,src" });
+  assert.equal(status(different).state, "incompatible");
+  assert.equal((await refresh(different)).generation.coverage.files, 0);
+});
+
+test("legacy Git generations remain current and do not cross source modes", async (t) => {
+  const { root, data, write, commit } = fixture(t);
+  write("src/app.ts", "export const original = 1;");
+  const sha = commit();
+  const config = loadConfig({ FACET_REPOSITORY_PATH: root, FACET_DATA_DIRECTORY: data });
+  const first = await refresh(config);
+  await withWriter(config.databasePath, (db) => {
+    db.exec("UPDATE generation SET record=json_remove(record, '$.sourceMode')");
+  });
+  assert.equal(status(config).state, "current");
+  assert.equal(status(config).sourceMode, "git");
+  assert.equal((await refresh(config)).generation.id, first.generation.id);
+  renameSync(join(root, ".git"), join(data, "metadata"));
+  assert.equal(status(config).state, "incompatible");
+  const local = await refresh(config);
+  assert.equal(local.generation.sourceMode, "filesystem");
+  renameSync(join(data, "metadata"), join(root, ".git"));
+  write("src/app.ts", "export const dirty = 2;");
+  assert.equal(status(config).state, "incompatible");
+  assert.equal((await refresh(config)).generation.commit, sha);
+  assert.equal(status(config).state, "current");
+});
+
+test("a Git working tree without a commit never indexes the working files", async (t) => {
+  const { root, data, write } = fixture(t);
+  write("draft.md", "not yet committed");
+  const config = loadConfig({ FACET_REPOSITORY_PATH: root, FACET_DATA_DIRECTORY: data });
+  await assert.rejects(refresh(config), /Git snapshot/);
 });
