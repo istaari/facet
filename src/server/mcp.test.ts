@@ -5,27 +5,132 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { z } from "zod";
 
+import { loadConfig } from "../cli/config.ts";
+import { fixture } from "../fixture.ts";
+import { refresh } from "../indexer/index.ts";
+
 import { createFacetServer, INDEX_STATUS_TOOL } from "./mcp.ts";
 
-const toolResultSchema = z.object({
-  content: z.array(z.object({ type: z.string() })).min(1),
+const resultSchema = z.object({
+  content: z.array(z.object({ type: z.literal("text"), text: z.string() })).min(1),
+  structuredContent: z.record(z.string(), z.unknown()),
 });
 
-test("the server lists and answers the index status tool", async () => {
-  const server = createFacetServer();
+test("SDK tools discover, cite and refresh a committed project without restarting", async (t) => {
+  const { root, data, commit, write } = fixture(t);
+  const config = loadConfig({ FACET_REPOSITORY_PATH: root, FACET_DATA_DIRECTORY: data });
+  write("src/a.ts", 'import {verify} from "../lib/token";\nexport const check = verify;');
+  write("lib/token.ts", "// public\nexport function verify() { return true; }");
+  write("library/other.js", "function verify() {}");
+  write("docs/plan.md", "# Cookies\nStore a session cookie.");
+  write("package.json", '{"bin":"src/a.ts"}');
+  const sha = commit();
+  const server = createFacetServer(config);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "facet-test-client", version: "0.0.0" });
-
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-
-  try {
-    const { tools } = await client.listTools();
-    assert.ok(tools.some((tool) => tool.name === INDEX_STATUS_TOOL));
-
-    const result = await client.callTool({ name: INDEX_STATUS_TOOL, arguments: {} });
-    const { content } = toolResultSchema.parse(result);
-    assert.equal(content[0]?.type, "text");
-  } finally {
+  t.after(async () => {
     await client.close();
+  });
+  const { tools } = await client.listTools();
+  assert.deepEqual(
+    new Set(tools.map((tool) => tool.name)),
+    new Set([
+      INDEX_STATUS_TOOL,
+      "facet_search",
+      "facet_find_symbol",
+      "facet_dependencies",
+      "facet_overview",
+    ]),
+  );
+  const call = async (
+    name: string,
+    args: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    const { content, structuredContent } = resultSchema.parse(result);
+    assert.equal(content[0]?.text, JSON.stringify(structuredContent));
+    return structuredContent;
+  };
+  assert.equal((await call(INDEX_STATUS_TOOL)).state, "missing");
+  const search = { name: "facet_search", arguments: { query: "verify" } };
+  assert.equal((await client.callTool(search)).isError, true);
+  await refresh(config);
+  assert.equal((await call(INDEX_STATUS_TOOL)).state, "current");
+  const code = await call("facet_search", { query: "verify", path: "lib", limit: 1 });
+  assert.equal(code.commit, sha);
+  assert.equal(code.mode, "full-text");
+  const hit = {
+    path: "lib/token.ts",
+    startLine: 2,
+    endLine: 2,
+    name: "verify",
+    text: "export function verify() { return true; }",
+  };
+  assert.deepEqual(code.results, [hit]);
+  const docs = await call("facet_search", { query: '"cookie" OR NOT *' });
+  assert.ok(JSON.stringify(docs.results).includes("Store a session cookie."));
+  assert.deepEqual((await call("facet_search", { query: '"() *' })).results, []);
+  const definitions = await call("facet_find_symbol", { name: "verify" });
+  assert.equal(z.array(z.unknown()).parse(definitions.results).length, 2);
+  const edge = {
+    path: "src/a.ts",
+    line: 1,
+    kind: "import",
+    specifier: "../lib/token",
+    status: "resolved",
+    target: "lib/token.ts",
+  };
+  assert.deepEqual((await call("facet_dependencies", { path: "src/a.ts" })).results, [edge]);
+  const incoming = await call("facet_dependencies", {
+    path: "lib/token.ts",
+    direction: "incoming",
+  });
+  assert.deepEqual(incoming.results, [edge]);
+  const view = await call("facet_overview");
+  assert.deepEqual(view.entryPoints, [{ path: "src/a.ts" }]);
+  assert.deepEqual(view.links, [
+    { sourceArea: "src", targetArea: "lib", path: "src/a.ts", line: 1, target: "lib/token.ts" },
+  ]);
+  assert.deepEqual((await call("facet_overview", { area: "src" })).documents, []);
+  write("lib/token.ts", "export function newName() {}");
+  assert.deepEqual((await call("facet_search", { query: "newName" })).results, []);
+  commit();
+  assert.equal((await call(INDEX_STATUS_TOOL)).state, "stale");
+  const stale = await client.callTool(search);
+  assert.equal(stale.isError, true);
+  assert.match(JSON.stringify(stale.content), /REFRESH_REQUIRED/);
+  await refresh(config);
+  assert.deepEqual((await call("facet_search", { query: "verify", path: "lib" })).results, []);
+});
+
+test("MCP rejects invalid limits, extra settings and paths outside the checkout", async (t) => {
+  const { root, data, write, commit } = fixture(t);
+  write("sample.ts", "const example=true;");
+  commit();
+  const config = loadConfig({ FACET_REPOSITORY_PATH: root, FACET_DATA_DIRECTORY: data });
+  await refresh(config);
+  const server = createFacetServer(config);
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "1" });
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  t.after(async () => {
+    await client.close();
+  });
+  for (const args of [
+    { limit: 21 },
+    { limit: 0 },
+    { path: "../a" },
+    { path: "/etc" },
+    { path: "C:\\outside" },
+    { url: "example" },
+    { query: "  " },
+  ]) {
+    const result = await client.callTool({
+      name: "facet_search",
+      arguments: { query: "example", ...args },
+    });
+    assert.equal(result.isError, true);
   }
 });
