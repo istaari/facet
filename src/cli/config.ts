@@ -72,7 +72,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): FacetConfig {
   const databasePath = join(dataDirectory, "facet-" + digest(repositoryPath), "index.sqlite");
   const models = modelConfig(env);
   const settings = {
-    version: 1,
+    version: 2,
     repositoryPath,
     exclusions,
     embedding: models?.identity,

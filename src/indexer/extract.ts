@@ -59,13 +59,14 @@ function splitLine(value: string, line: number, name: string | null, parts: Pass
 }
 
 function passages(text: string, sections: Map<number, string | null>): Passage[] {
-  const lines = text.split("\n");
+  // The final line terminator belongs to the last line in the blob.
+  const lines = text.replace(/\r?\n$/, "").split("\n");
   const parts: Passage[] = [];
   let name: string | null = null;
   let start = 0;
   let size = 0;
   function emit(end: number): void {
-    const body = lines.slice(start, end).join("\n");
+    const body = lines.slice(start, end).join("\n").replace(/\r$/, "");
     if (body.trim()) {
       const part = { startLine: start + 1, endLine: end, name, text: body };
       parts.push(part);

@@ -99,3 +99,23 @@ test("chunks keep exact line citations and bound oversized sections without brea
   );
   assert.equal(code.symbols.length, 2);
 });
+
+test("a final line terminator does not create an extra source line", () => {
+  const line = "export const value=1;";
+  const [lf, crlf, plain, empty, blank] = extract(
+    new Map([
+      ["a.ts", line + "\n"],
+      ["b.ts", line + "\r\n"],
+      ["c.ts", line],
+      ["empty.md", ""],
+      ["blank.md", "hello\n\n"],
+    ]),
+  );
+  for (const file of [lf, crlf, plain]) {
+    const part = file?.passages[0];
+    assert.ok(part);
+    assert.deepEqual([part.startLine, part.endLine, part.text], [1, 1, line]);
+  }
+  assert.deepEqual(empty?.passages, []);
+  assert.equal(blank?.passages[0]?.endLine, 2);
+});

@@ -21,7 +21,7 @@ const area = z
 const annotations = { readOnlyHint: true, destructiveHint: false };
 
 export function createFacetServer(config: FacetConfig = loadConfig()): McpServer {
-  const server = new McpServer({ name: "facet", version: "0.1.0" });
+  const server = new McpServer({ name: "facet", version: "0.0.0" });
   const engine = new RetrievalEngine(config);
   server.server.onclose = () => engine.close();
   server.registerTool(

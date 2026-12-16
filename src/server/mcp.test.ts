@@ -9,6 +9,7 @@ import { loadConfig } from "../cli/config.ts";
 import { fixture } from "../fixture.ts";
 import { refresh } from "../indexer/index.ts";
 
+import { respond } from "./index.ts";
 import { createFacetServer, INDEX_STATUS_TOOL } from "./mcp.ts";
 
 const resultSchema = z.object({
@@ -133,4 +134,22 @@ test("MCP rejects invalid limits, extra settings and paths outside the checkout"
     });
     assert.equal(result.isError, true);
   }
+});
+
+test("large tool responses keep complete records and flag truncation", async () => {
+  const text = '"'.repeat(3000);
+  const results = Array.from({ length: 20 }, (_, i) => ({
+    text,
+    startLine: i + 1,
+    endLine: i + 1,
+  }));
+  const result = await respond(() => ({ results, mode: "full-text" }));
+  assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 60_000);
+  const payload = result.structuredContent;
+  assert.ok(payload);
+  assert.equal(payload.truncated, true);
+  const kept = z.array(z.unknown()).parse(payload.results);
+  assert.ok(kept.length > 0 && kept.length < 20);
+  assert.deepEqual(kept, results.slice(0, kept.length));
+  assert.equal(JSON.stringify(payload), resultSchema.parse(result).content[0]?.text);
 });
